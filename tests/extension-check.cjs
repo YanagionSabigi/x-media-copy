@@ -285,6 +285,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       await waitFor(() => evaluateOn(fixture, '!document.hidden'));
       await evaluateOn(fixture, `(()=>{const article=document.createElement('article');article.id='video';article.innerHTML='<div data-testid="tweetText">Ordinary video #clip</div><div data-testid="tweetText">视频译文 #视频</div><video src="https://video.twimg.com/ext_tw_video/303/a.mp4"></video><a href="/qa/status/303"><time>now</time></a>'+${JSON.stringify(bar)};article.querySelector('[data-testid=like]').onclick=event=>{event.currentTarget.dataset.testid='unlike'};document.body.append(article);})()`);
       await waitFor(() => evaluateOn(fixture, '!!document.querySelector("#video .x-copy-gif-button")'));
+      await control.call('Browser.resetPermissions');
       await evaluateOn(fixture, 'document.querySelector("#video .x-copy-gif-button").click()');
       const videoGif = await waitFor(async () => {
         const response = await evaluate('chrome.runtime.sendMessage({type:"getJobs"})');
@@ -294,16 +295,18 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         return selected[0]?.status === 'complete' ? selected[0] : null;
       }, 30000);
       if (!(await evaluateOn(fixture, '!!document.querySelector("#video [data-testid=unlike]")'))) throw new Error('GIF action did not like the post');
-      const readGifClipboard = `(async()=>{const [item]=await navigator.clipboard.read({unsanitized:['text/html']});const text=await(await item.getType('text/plain')).text(),html=await(await item.getType('text/html')).text();const doc=new DOMParser().parseFromString(html,'text/html'),link=doc.querySelector('a'),images=[...doc.querySelectorAll('img')];return {text,images:images.length,mediaBeforeLink:images.at(-1)?.nextSibling?.nodeName==='BR'&&images.at(-1).nextSibling.nextSibling===link};})()`;
-      const textBeforeGifCopy = await evaluateOn(fixture, readGifClipboard);
-      if (textBeforeGifCopy.text.replace(/\r\n?/g,'\n') !== 'Ordinary video\n\n视频译文\nhttps://x.com/qa/status/303' || textBeforeGifCopy.images) throw new Error('GIF completion wrote to the clipboard before being asked');
-      await waitFor(() => evaluateOn(fixture, '!!document.querySelector("#video .x-copy-gif-ready")'));
-      await evaluateOn(fixture, 'document.querySelector("#video .x-copy-gif-ready").click()');
-      await waitFor(() => evaluateOn(fixture, '!document.querySelector("#video .x-copy-gif-ready").disabled'));
-      const gifClipboard = await evaluateOn(fixture, readGifClipboard);
-      if (gifClipboard.text !== textBeforeGifCopy.text || gifClipboard.images !== 1 || !gifClipboard.mediaBeforeLink) throw new Error('GIF clipboard layout failed: '+JSON.stringify(gifClipboard));
+      const readGifClipboard = `(async()=>{const [item]=await navigator.clipboard.read({unsanitized:['text/html']});const text=await(await item.getType('text/plain')).text(),html=await(await item.getType('text/html')).text();const doc=new DOMParser().parseFromString(html,'text/html'),link=doc.querySelector('a'),images=[...doc.querySelectorAll('img')];return {text,images:images.length,mediaBeforeLink:images.at(-1)?.nextSibling?.nodeName==='BR'&&images.at(-1).nextSibling.nextSibling===link,src:images[0]?.getAttribute('src')};})()`;
+      await waitFor(() => evaluateOn(fixture, 'document.querySelector(".x-copy-toast")?.textContent.includes("GIF 已加入剪贴板")'));
+      await control.call('Browser.grantPermissions', { origin: 'https://x.com', permissions: ['clipboardSanitizedWrite', 'clipboardReadWrite'] });
+      const gifClipboard = await waitFor(async () => {
+        const value = await evaluateOn(fixture, readGifClipboard);
+        return value.images === 1 ? value : null;
+      });
+      if (gifClipboard.text.replace(/\r\n?/g,'\n') !== 'Ordinary video\n\n视频译文\nhttps://x.com/qa/status/303' ||
+          !gifClipboard.mediaBeforeLink || !gifClipboard.src?.startsWith('file:///')) throw new Error('Automatic GIF clipboard layout failed');
       const [gifDownload] = await evaluateOn(swTab, `chrome.downloads.search({id:${videoGif.downloadId}})`);
-      const gifBytes = await fs.readFile(gifDownload.filename);
+      const gifBytes = await fs.readFile(require('node:url').fileURLToPath(gifClipboard.src));
+      if (require('node:url').fileURLToPath(gifClipboard.src) !== gifDownload.filename) throw new Error('Clipboard does not point at the completed GIF');
       if (!gifBytes.subarray(0,6).toString().startsWith('GIF8') || gifBytes.at(-1)!==0x3b) throw new Error('Ordinary video GIF invalid');
       const buttonLayout = await evaluateOn(fixture, `(()=>{const gif=document.querySelector('#video .x-copy-gif-button'),copy=document.querySelector('#video .x-copy-post-button');gif.scrollIntoView({block:'center'});const a=gif.getBoundingClientRect(),b=copy.getBoundingClientRect();return {width:a.width,height:a.height,ordered:a.right<=b.left,rightmost:copy.parentElement.lastElementChild===copy};})()`);
       if (buttonLayout.width < 44 || buttonLayout.width > 90 || buttonLayout.height !== 26 || !buttonLayout.ordered || !buttonLayout.rightmost) throw new Error('GIF pill layout invalid: '+JSON.stringify(buttonLayout));
@@ -334,7 +337,8 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       await evaluateOn(fixture, 'document.querySelector("#video .x-copy-gif-ready").click()');
       await waitFor(() => evaluateOn(fixture, '!document.querySelector("#video .x-copy-gif-ready").disabled'));
       const altGifClipboard = await evaluateOn(fixture, readGifClipboard);
-      if (JSON.stringify(altGifClipboard) !== JSON.stringify(gifClipboard)) throw new Error('Alt GIF changed the clipboard layout');
+      if (altGifClipboard.text !== gifClipboard.text || altGifClipboard.images !== 1 || !altGifClipboard.mediaBeforeLink ||
+          require('node:url').fileURLToPath(altGifClipboard.src) !== sourceDownload.filename) throw new Error('Alt GIF changed the clipboard layout');
       await evaluateOn(fixture, 'document.querySelector("#video .x-copy-post-button").click()');
       const videoMp4 = await waitFor(async () => {
         const response = await evaluate('chrome.runtime.sendMessage({type:"getJobs"})');

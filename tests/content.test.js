@@ -38,7 +38,7 @@ function fixture(html, options = {}) {
   };
   Object.assign(dom.window, { XCopyCore: core, XCopyExtractor: fixtureExtractor, XCopyMedia: options.media ? require('../media.js') : undefined,
     chrome: { runtime: { id: 'test-extension', getManifest: () => { if (options.invalidated?.()) throw new Error('Extension context invalidated.'); return {}; }, connect: ({ name }) => { const listeners = []; const port = { name, disconnected: false, onDisconnect: { addListener(fn) { listeners.push(fn); } }, disconnect() { port.disconnected = true; listeners.forEach(fn => fn()); } }; ports.push(port); return port; }, sendMessage: async request => ({ ok: true, data: request.type === 'mergeAndStageImage' && options.stageMergedImage ? await options.stageMergedImage(request) : await options.message?.(request) }), onMessage: { addListener(listener) { runtimeListener = listener; }, removeListener() {} } } },
-    XCopyClipboard: { inspectImages: options.inspectImages, writeText: async data => { await options.beforeWrite?.(data); writes.push(core.buildClipboardPayload(data)); }, writeImage: async data => { await options.beforeWrite?.(data); writes.push({ image: data }); } } });
+    XCopyClipboard: { inspectImages: options.inspectImages, stillOwnsText: options.stillOwnsText, writeText: async data => { await options.beforeWrite?.(data); writes.push(core.buildClipboardPayload(data)); }, writeImage: async data => { await options.beforeWrite?.(data); writes.push({ image: data }); } } });
   dom.window.eval(fs.readFileSync(path.join(__dirname, "../content.js"), "utf8"));
   return { dom, document: dom.window.document, writes, likes, ports,
     async advance(ms) { const target = clock + ms; let next; while ((next = [...timers].filter(([, timer]) => timer.at <= target).sort((a, b) => a[1].at - b[1].at)[0])) { timers.delete(next[0]); clock = next[1].at; next[1].callback(); await tick(0); } clock = target; },
@@ -86,6 +86,33 @@ test('GIF button copies text, likes the post and downloads one slim GIF', async 
     assert.equal(setup.writes.length, 3);
     assert.equal(setup.writes[2].plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
   } finally { setup.dom.window.close(); }
+});
+
+test('GIF download automatically adds its local file reference to the original clipboard record', async () => {
+  for (const clipboardChanged of [false, true]) {
+    const job = { id: 'gif-auto', status: 'queued', index: 0 };
+    let checks = 0;
+    const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
+      media: true,
+      stillOwnsText: async data => {
+        assert.equal(data.postUrl, 'https://x.com/a/status/1');
+        return !clipboardChanged || ++checks === 1;
+      },
+      message: request => {
+        if (request.type === 'getGifClipboardFiles') return [{ ...job, fileUrl: 'file:///C:/Downloads/X/1.gif' }];
+        return [job];
+      }
+    });
+    try {
+      setup.document.querySelector('.x-copy-gif-button').click(); await tick(30);
+      assert.equal(setup.writes.length, 1);
+      setup.jobUpdate({ ...job, status: 'complete', fileUrl: 'file:///C:/Downloads/X/1.gif' });
+      await tick(30);
+      assert.equal(setup.writes.length, clipboardChanged ? 1 : 2);
+      if (!clipboardChanged) assert.match(setup.writes[1].html, /file:\/\/\/C:\/Downloads\/X\/1\.gif/);
+      assert.ok(setup.document.querySelector('.x-copy-gif-ready'));
+    } finally { setup.dom.window.close(); }
+  }
 });
 
 test('GIF completion preserves a newer clipboard copy until the user clicks the ready button', async () => {
@@ -251,7 +278,7 @@ test('GIF copy likes before slow media resolution and keeps downloading after sw
     setup.document.querySelector('.x-copy-gif-button').click(); await tick(20);
     assert.equal(setup.writes.length, 1);
     assert.equal(setup.likes.length, 1);
-    assert.match(setup.document.querySelector('.x-copy-toast').textContent, /已复制文字.*GIF 完成后/);
+    assert.match(setup.document.querySelector('.x-copy-toast').textContent, /已复制文字.*等待 GIF 加入剪贴板/);
     setup.visibility(true);
     resolveMedia([{ type: 'video', url: 'https://video.twimg.com/ext_tw_video/11/a.mp4' }]);
     await tick(20);

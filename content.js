@@ -384,6 +384,18 @@
     if (!announce || copying || !findPost(task.postUrl) || document.hidden) return;
     if (task.ready) toast(task.complete.length ? 'GIF 已就绪，可点击「复制图文与 GIF」' : 'GIF 未完成，可复制图文和静态图', !task.complete.length);
     else toast(task.failed.map(job => job.error).filter(Boolean).join('；') || 'GIF 制作失败，请在扩展图标中查看', true);
+    if (task.complete.length) void tryAutoCopyGif(task);
+  }
+  async function tryAutoCopyGif(task) {
+    const eligible = () => task.ready && gifTasks.get(task.postUrl) === task && task.copyId === latestCopy &&
+      !copying && !invalidated && !document.hidden;
+    if (task.autoCopyAttempted || !eligible()) return;
+    task.autoCopyAttempted = true;
+    const ownsText = await clipboard.stillOwnsText?.({ ...task.texts, postUrl: task.postUrl });
+    if (!ownsText || !eligible()) return;
+    const article = findPost(task.postUrl);
+    const button = article && [...article.querySelectorAll('.x-copy-gif-ready')].find(node => node.closest('article') === article);
+    if (button) await copyReadyGif(task, button, true);
   }
   function updateGifJob(job) {
     const task = [...gifTasks.values()].find(item => item.jobs?.has(job.id));
@@ -417,7 +429,7 @@
       }
     } catch { /* Job updates and the next visible-page refresh can supply the result. */ }
   }
-  async function copyReadyGif(task, button) {
+  async function copyReadyGif(task, button, automatic = false) {
     await runButtonCopy(button, async (release, report) => {
       assertContext();
       checkNavigation();
@@ -454,12 +466,20 @@
         ].sort((a, b) => (a.index || 0) - (b.index || 0));
         assertSource();
         if (!images.length) throw photoError || new Error('没有可复制的 GIF 文件，请在扩展图标中重试下载');
+        if (automatic && !await clipboard.stillOwnsText({ ...texts, postUrl })) {
+          if (batchId) await send({ type: 'releaseClipboardImages', batchId }).catch(() => {});
+          report('GIF 已就绪，可点击「复制图文与 GIF」');
+          return;
+        }
+        assertSource();
         await clipboard.writeText({ ...texts, postUrl, images, beforeWrite: assertSource });
       } catch (error) {
         if (batchId) await send({ type: 'releaseClipboardImages', batchId }).catch(() => {});
         throw error;
       }
-      const ready = gifFiles.length ? '已复制图文与 GIF，可粘贴' : '已复制图文与静态图，可粘贴';
+      const ready = gifFiles.length
+        ? automatic ? 'GIF 已加入剪贴板，可粘贴' : '已复制图文与 GIF，可粘贴'
+        : '已复制图文与静态图，可粘贴';
       const unavailable = failed.length + complete.length - gifFiles.length;
       report(ready + (unavailable ? `（${unavailable} 个 GIF 未完成或文件已移除）` : '') +
         (imageFiles.length ? `（含 ${imageFiles.length} 张静态图）` : '') +
@@ -601,13 +621,13 @@
         const photos = allMedia.filter(item => item.type === 'photo');
         if (!media.length) throw new Error('当前帖子没有可转换的视频或动图');
         await clipboard.writeText({ ...texts, postUrl });
-        const task = { texts, postUrl, postId, photos };
+        const task = { texts, postUrl, postId, photos, copyId: latestCopy };
         const wasReady = gifTasks.get(postUrl)?.ready;
         gifTasks.delete(postUrl);
         gifTasks.set(postUrl, task);
         if (gifTasks.size > 20) gifTasks.delete(gifTasks.keys().next().value);
         if (wasReady) addButtons();
-        report('已复制文字；GIF 完成后可点击「复制图文与 GIF」');
+        report('已复制文字；请等待 GIF 加入剪贴板');
         release();
         assertContext();
         // Preserve the source snapshot once copying succeeds, including when
@@ -630,7 +650,7 @@
         try {
           const jobs = await downloadPromise;
           const failed = jobs.filter(job => job.status === 'failed');
-          report(`${message}；${failed.length ? failed.map(job => job.error).join('；') : `正在制作 ${jobs.length} 个${gifLabel}，完成后可复制图文与 GIF`}`, failed.length > 0 || ['unavailable', 'unconfirmed'].includes(status));
+          report(`${message}；${failed.length ? failed.map(job => job.error).join('；') : `正在制作 ${jobs.length} 个${gifLabel}，完成后将尝试加入剪贴板`}`, failed.length > 0 || ['unavailable', 'unconfirmed'].includes(status));
           if (gifTasks.get(postUrl) === task && jobs.length && jobs.every(job => job.id)) {
             task.jobs = new Map(jobs.map(job => [job.id, job]));
             updateGifState(task);

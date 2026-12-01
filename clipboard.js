@@ -162,7 +162,13 @@
     }
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
   }
-  const api = { writeText, writeProfile, writeImage, inspectImages };
+  async function stillOwnsText(data) {
+    try {
+      const current = await navigator.clipboard.readText();
+      return current.replace(/\r\n?/g, '\n') === core.buildClipboardPayload(data).plain;
+    } catch { return false; }
+  }
+  const api = { writeText, writeProfile, writeImage, inspectImages, stillOwnsText };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.XCopyClipboard = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
