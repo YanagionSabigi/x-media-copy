@@ -43,8 +43,7 @@ async function probe(ffmpeg, filename, output) {
 }
 export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
   if (active) throw new Error('已有 GIF 正在转换，请稍候');
-  const paletteArgs = gif.paletteArguments('input.mp4', gifMode);
-  const outputArgs = gif.argumentsFor('input.mp4', 'output.gif', gifMode);
+  if (!gif.modes.includes(gifMode)) throw new Error('GIF 模式无效');
   const ffmpeg = new FFmpeg(), controller = new AbortController();
   const logs = [];
   ffmpeg.on('log', ({ message }) => { logs.push(message); if (logs.length > 14) logs.shift(); });
@@ -62,10 +61,29 @@ export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
     await ffmpeg.load({ classWorkerURL: chrome.runtime.getURL('vendor/ffmpeg/worker.js'), coreURL: chrome.runtime.getURL('vendor/core/ffmpeg-core.js'), wasmURL: chrome.runtime.getURL('vendor/core/ffmpeg-core.wasm') });
     await ffmpeg.writeFile('input.mp4', bytes);
     const info = gif.parseProbe(await probe(ffmpeg, 'input.mp4', 'input.json'), size);
+    let window, analyzed = false;
+    if (gifMode === 'compact') {
+      stage = '识别片头黑幕和重复画面'; notify(jobId, stage);
+      try {
+        const code = await ffmpeg.exec(gif.sampleArguments('input.mp4', 'analysis.rgb'), 120000);
+        if (code !== 0) throw new Error('无法取样');
+        window = gif.compactWindow(await ffmpeg.readFile('analysis.rgb'), info.duration);
+        analyzed = true;
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+        // If sampling fails, encode the full slim GIF with the same preset.
+      } finally {
+        await ffmpeg.deleteFile('analysis.rgb').catch(() => {});
+      }
+    }
+    const paletteArgs = gif.paletteArguments('input.mp4', gifMode, window);
+    const outputArgs = gif.argumentsFor('input.mp4', 'output.gif', gifMode, window);
     stage = gifMode === 'source' ? '分析源视频 GIF 的调色板' : '分析瘦身 GIF 的调色板'; notify(jobId, stage);
     const paletteCode = await ffmpeg.exec(paletteArgs, gif.limits.timeout);
     if (paletteCode !== 0) throw new Error('GIF 调色板生成失败');
-    stage = gifMode === 'source' ? '按原尺寸和源帧率制作 GIF' : `制作瘦身 GIF：${gif.preset.fps} fps / 最宽 ${gif.preset.maxWidth} px / ${gif.preset.colors} 色`; notify(jobId, stage);
+    stage = gifMode === 'source' ? '按原尺寸和源帧率制作 GIF' :
+      gifMode === 'compact' ? '制作精简 GIF' : `制作瘦身 GIF：${gif.preset.fps} fps / 最宽 ${gif.preset.maxWidth} px / ${gif.preset.colors} 色`;
+    notify(jobId, stage);
     const code = await ffmpeg.exec(outputArgs, gif.limits.timeout);
     if (code !== 0) throw new Error('GIF 转换失败或超过处理时间');
     const output = await ffmpeg.readFile('output.gif');
@@ -73,12 +91,20 @@ export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
     const resultInfo = await probe(ffmpeg, 'output.gif', 'output.json');
     const duration = Number(resultInfo.streams?.[0]?.duration || resultInfo.format?.duration);
     const outputFps = gifMode === 'source' ? info.fps : gif.preset.fps;
-    if (!Number.isFinite(duration) || Math.abs(duration - info.duration) > Math.max(0.2, 2 / outputFps)) throw new Error('GIF 时长校验未通过，请下载原始 MP4');
+    const expectedFrames = window && Math.round((window.endFrame - window.startFrame) * outputFps / gif.sampleFps);
+    const expectedDuration = window ? expectedFrames / outputFps : info.duration;
+    const frames = Number(resultInfo.streams?.[0]?.nb_frames) || 0;
+    if (!Number.isFinite(duration) || Math.abs(duration - expectedDuration) > Math.max(0.2, 2 / outputFps) ||
+        (window && frames !== expectedFrames)) throw new Error('GIF 时长校验未通过，请下载原始 MP4');
     const blobUrl = URL.createObjectURL(new Blob([output], { type: 'image/gif' }));
     release(jobId);
     const expires = setTimeout(() => release(jobId), 30 * 60 * 1000);
     blobs.set(jobId, { url: blobUrl, timer: expires });
-    return { ok: true, url: blobUrl, size: output.length, width: Number(resultInfo.streams?.[0]?.width), height: Number(resultInfo.streams?.[0]?.height), duration, frames: Number(resultInfo.streams?.[0]?.nb_frames) || 0 };
+    return { ok: true, url: blobUrl, size: output.length, width: Number(resultInfo.streams?.[0]?.width), height: Number(resultInfo.streams?.[0]?.height),
+      duration, frames, ...(gifMode === 'compact' && { compaction: {
+        analyzed, inputDuration: info.duration, outputDuration: duration,
+        blackSeconds: (window?.startFrame || 0) / gif.sampleFps, repeated: window?.repeated === true
+      } }) };
   } catch (error) {
     if (timedOut) throw new Error('GIF 转换超过 10 分钟，请下载原始 MP4');
     if (controller.signal.aborted) throw new Error('GIF 转换已取消');

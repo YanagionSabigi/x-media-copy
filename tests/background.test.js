@@ -219,15 +219,36 @@ test('source and slim GIF jobs deduplicate independently and retry with their ow
   const [slim] = await service.handle(request, page);
   const [source] = await service.handle({ ...request, gifMode: 'source' }, page);
   const [duplicate] = await service.handle({ ...request, gifMode: 'source' }, page);
+  const [compact] = await service.handle({ ...request, gifMode: 'compact' }, page);
+  const [sameCompact] = await service.handle({ ...request, gifMode: 'compact' }, page);
+  assert.notEqual(source.id, compact.id);
+  assert.equal(compact.id, sameCompact.id);
+  assert.equal(compact.gifMode, 'compact');
   assert.notEqual(slim.id, source.id);
   assert.equal(duplicate.id, source.id);
   release();
   await new Promise(resolve => setTimeout(resolve, 20));
-  assert.deepEqual(conversions.map(message => message.gifMode), ['slim', 'source']);
+  assert.deepEqual(conversions.map(message => message.gifMode), ['slim', 'source', 'compact']);
   await service.handle({ type: 'retryJob', jobId: source.id }, popup);
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(conversions.at(-1).gifMode, 'source');
   await assert.rejects(service.handle({ ...request, gifMode: 'fast' }, page), /模式/);
+});
+
+test('retrying a compact GIF preserves the mode and discards the previous result summary', async () => {
+  const previous = { id: 'compact', tabId: 7, postId: '123', type: 'video', format: 'gif', gifMode: 'compact',
+    status: 'complete', url: 'https://video.twimg.com/ext_tw_video/11/a.mp4', compaction: { repeated: true } };
+  const conversions = [];
+  const { service } = setup({ initialStorage: { jobs: [previous] }, convert: async message => {
+    if (message.type === 'convertGif') conversions.push(message);
+    throw new Error('conversion failed');
+  } });
+  const retry = await service.handle({ type: 'retryJob', jobId: previous.id }, popup);
+  assert.equal(retry.gifMode, 'compact');
+  assert.equal(retry.compaction, undefined);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(conversions[0]?.gifMode, 'compact');
+  assert.equal(conversions[0]?.conversionId, 'compact:1');
 });
 
 test('obsolete sampling fields are ignored instead of creating extra GIF jobs', async () => {

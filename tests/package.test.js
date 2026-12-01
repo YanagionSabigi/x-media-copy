@@ -21,7 +21,9 @@ test('profile media selector ships with the extension and the release allowlist'
 });
 test('offline converter assets, licenses and narrow permissions are present', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json')));
-  assert.equal(manifest.version, require('../package.json').version);
+  const version = require('../package.json').version;
+  assert.equal(manifest.version_name || manifest.version, version);
+  assert.equal(manifest.version, version.split('-')[0]);
   assert.deepEqual(manifest.host_permissions, ['https://pbs.twimg.com/*', 'https://video.twimg.com/*']);
   assert.equal(manifest.permissions.includes('nativeMessaging'), false);
   for (const file of ['offscreen.html', 'offscreen.js', 'merge-worker.js', 'vendor/core/ffmpeg-core.wasm', 'vendor/ffmpeg/worker.js', 'vendor/licenses/FFMPEG-WASM-MIT.txt', 'vendor/licenses/GPL-2.0.txt']) assert.ok(fs.statSync(path.join(root, file)).size > 100);
