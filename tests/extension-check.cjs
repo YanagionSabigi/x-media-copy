@@ -48,7 +48,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
           ['black-then-loop',[-1,-1,-1,...cycle,...cycle,...cycle],12,.3,true],
           ['black-then-unique-tail',[-1,-1,-1,...cycle,...cycle,17,18,19],27,.3,false],
           ['unique',[...cycle,17,18,19],15,0,false],
-          ['off-grid',[...offGrid,...offGrid,...offGrid,...offGrid],8,0,true,20]
+          ['off-grid',[...offGrid,...offGrid,...offGrid,...offGrid],15,0,true,20]
         ]) {
           const width=96,height=64,stride=width*height*3;
           const raw=new Uint8Array(stride*frames.length);
@@ -64,11 +64,12 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
           await encoder.writeFile('fixture.rgb',raw);
           if(await encoder.exec(['-y','-f','rawvideo','-pixel_format','rgb24','-video_size','96x64','-framerate',String(inputFps),'-i','fixture.rgb','-c:v','mpeg4','-q:v','2','fixture.mp4']))throw new Error('Compact fixture encode failed');
           const input=await encoder.readFile('fixture.mp4');
-          const original=await convertGif({jobId:name+'-slim',testBytes:input.slice()});
+          const original=await convertGif({jobId:name+'-source',testBytes:input.slice(),gifMode:'source'});
           const optimized=await convertGif({jobId:name+'-compact',testBytes:input,gifMode:'compact'});
           const c=optimized.compaction;
           if(!c.analyzed||c.repeated!==repeated||Math.abs(c.blackSeconds-blackSeconds)>.001||optimized.frames!==expected||
-              Math.abs(optimized.duration-expected/10)>.02||original.frames!==frames.length*10/inputFps)throw new Error(name+': '+JSON.stringify({original,optimized}));
+              Math.abs(optimized.duration-expected/inputFps)>.011||original.frames!==frames.length||
+              optimized.width!==width||optimized.height!==height)throw new Error(name+': '+JSON.stringify({original,optimized}));
           const bytes=new Uint8Array(await(await fetch(optimized.url)).arrayBuffer());
           const gifText=new TextDecoder('latin1').decode(bytes);
           const loop=gifText.indexOf('NETSCAPE2.0');
@@ -81,19 +82,35 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       }finally{encoder.terminate();}
     })()`);
     console.log(JSON.stringify({ compact }));
+    const seamIndex = process.argv.indexOf('--seam-samples');
+    if (seamIndex >= 0) {
+      for (const [name, frames, duration] of [['2', 6, .25], ['3', 9, .38]]) {
+        const input = await fs.readFile(path.resolve(process.argv[seamIndex + 1], name + '.mp4'));
+        const result = await evaluate(`(async()=>{
+          const {convertGif}=await import('./offscreen.js');
+          const bytes=Uint8Array.from(atob(${JSON.stringify(input.toString('base64'))}),byte=>byte.charCodeAt(0));
+          const gif=await convertGif({jobId:'seam-'+${JSON.stringify(name)},testBytes:bytes,gifMode:'compact'});
+          return {width:gif.width,height:gif.height,frames:gif.frames,duration:gif.duration,...gif.compaction};
+        })()`);
+        if (!result.repeated || result.frames !== frames || Math.abs(result.duration - duration) > .001 ||
+            result.width !== 1280 || result.height !== 720) throw new Error('Source-timing regression on clip ' + name + ': '+JSON.stringify(result));
+        console.log(JSON.stringify({ seamTestPost: '2127707479681417676', video: name, ...result }));
+      }
+    }
     const sampleIndex = process.argv.indexOf('--compact-sample');
     if (sampleIndex >= 0) {
       const source = await fs.readFile(path.resolve(process.argv[sampleIndex + 1]));
       const sample = await evaluate(`(async()=>{
         const {convertGif}=await import('./offscreen.js');
         const sample=Uint8Array.from(atob(${JSON.stringify(source.toString('base64'))}),byte=>byte.charCodeAt(0));
-        const ordinary=await convertGif({jobId:'known-post-slim',testBytes:sample.slice()});
+        const ordinary=await convertGif({jobId:'known-post-source',testBytes:sample.slice(),gifMode:'source'});
         const compact=await convertGif({jobId:'known-post-compact',testBytes:sample,gifMode:'compact'});
         return {ordinary:{duration:ordinary.duration,frames:ordinary.frames,bytes:ordinary.size},
-          compact:{duration:compact.duration,frames:compact.frames,bytes:compact.size,compaction:compact.compaction}};
+          compact:{duration:compact.duration,frames:compact.frames,bytes:compact.size,width:compact.width,height:compact.height,compaction:compact.compaction}};
       })()`);
-      if (sample.ordinary.frames !== 80 || sample.compact.frames !== 16 || !sample.compact.compaction?.repeated ||
-          Math.abs(sample.compact.duration - 1.6) > 0.02 || sample.compact.bytes >= sample.ordinary.bytes) throw new Error('Regression on post 2127091468544209182: ' + JSON.stringify(sample));
+      if (sample.ordinary.frames !== 240 || sample.compact.frames !== 48 || !sample.compact.compaction?.repeated ||
+          Math.abs(sample.compact.duration - 1.6) > .011 || sample.compact.width !== 1200 || sample.compact.height !== 1500 ||
+          sample.compact.bytes >= sample.ordinary.bytes) throw new Error('Regression on post 2127091468544209182: ' + JSON.stringify(sample));
       console.log(JSON.stringify({ testPost: '2127091468544209182', ...sample }));
     }
   }

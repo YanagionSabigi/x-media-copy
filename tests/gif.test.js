@@ -81,15 +81,33 @@ test('a small bright title and local changes in the final frame are kept', () =>
   assert.equal(gif.compactWindow(samples(...cycle, ...cycle, uniqueEnd)), null);
 });
 
-test('compact palette and output share the analysis time grid before producing ten fps', () => {
-  const window = { startFrame: 2, endFrame: 8, repeated: true };
+test('visually repeated frames with a different cadence keep the original timing', () => {
+  const [a, b, c] = loopFrames;
+  const frames = samples(a, b, c, a, b, c, a, b, c);
+  const uneven = [0,.04,.08,.12,.16,.20,.24,.36,.40];
+  assert.equal(gif.compactWindow(frames, uneven), null);
+});
+
+test('compact palette and encoding keep the first cycle at source size, frame timing and full palette', () => {
+  const window = { startFrame: 2, endFrame: 8, repeated: true, finalDelay: 4 };
   const args = gif.argumentsFor('input.mp4', 'output.gif', 'compact', window);
   const palette = gif.paletteArguments('input.mp4', 'compact', window);
-  const expected = 'fps=20,trim=start_frame=2:end_frame=8,setpts=PTS-STARTPTS,fps=10';
+  const expected = 'trim=start_frame=2:end_frame=8,setpts=PTS-STARTPTS';
+  assert.doesNotMatch([...args, ...palette].join(' '), /fps=|scale=|max_colors=128/);
+  assert.match(palette.join(' '), /max_colors=256:reserve_transparent=0/);
+  assert.equal(args[args.indexOf('-final_delay') + 1], '4');
+  assert.equal(args[args.indexOf('-enc_time_base') + 1], '1:100');
   assert.ok(args[args.indexOf('-lavfi') + 1].includes(expected));
   assert.ok(palette[palette.indexOf('-vf') + 1].startsWith(expected));
   assert.equal(palette[palette.indexOf('-map') + 1], '0:v:0');
   assert.equal(args[args.indexOf('-loop') + 1], '0');
+});
+
+test('a 24 fps cycle has the true wrap delay on the centisecond GIF clock', () => {
+  const times = Array.from({ length: 18 }, (_, index) => index / 24);
+  assert.deepEqual(gif.compactTiming(times, { startFrame: 0, endFrame: 6 }, .75), { duration: .25, finalDelay: 4 });
+  const uneven = [.02,.07,.15,.215];
+  assert.deepEqual(gif.compactTiming(uneven, { startFrame: 0, endFrame: 3 }, .25), { duration: .2, finalDelay: 7 });
 });
 
 test('unknown GIF modes are rejected', () => {

@@ -17,7 +17,7 @@
     };
     row.append(node);
   }
-  const gifNames = { compact: '精简 GIF', source: '源视频 GIF（源帧率 / 原尺寸）', slim: '瘦身 GIF（10 fps / 480 px / 128 色）' };
+  const gifNames = { compact: '精简 GIF（原尺寸 / 原帧时序）', source: '源视频 GIF（源帧率 / 原尺寸）', slim: '瘦身 GIF（10 fps / 480 px / 128 色）' };
   function compactionText(details) {
     if (!details.analyzed) return '取样未完成，保留全部画面';
     if (!details.repeated && !details.blackSeconds) return '保留全部画面';

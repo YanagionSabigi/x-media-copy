@@ -660,7 +660,7 @@
       label.textContent = 'GIF';
       button.append(svg, label);
       button.setAttribute('aria-label', '点击制作瘦身 GIF，Shift+点击制作精简 GIF，Alt+点击制作源视频 GIF');
-      button.title = '点击：瘦身 GIF；Shift+点击：精简 GIF（去片头黑幕，保留首个确认循环）；Alt+点击：源视频 GIF';
+      button.title = '点击：瘦身 GIF；Shift+点击：精简 GIF（原尺寸、原帧时序，去片头黑幕和确认的重复周期）；Alt+点击：源视频 GIF';
       button.addEventListener('click', event => {
         event.preventDefault(); event.stopPropagation(); void handleGif(article, button, event.shiftKey ? 'compact' : event.altKey ? 'source' : 'slim');
       });

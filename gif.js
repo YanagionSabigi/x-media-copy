@@ -20,13 +20,18 @@
     validate(result);
     return result;
   }
-  const sampleFps = 20, sampleWidth = 48, sampleHeight = 32, sampleBytes = sampleWidth * sampleHeight * 3;
-  const maxSamples = limits.seconds * sampleFps + 1;
+  const sampleWidth = 48, sampleHeight = 32, sampleBytes = sampleWidth * sampleHeight * 3;
+  // Spatially reduce each source frame without resampling its timestamps.
+  const maxSamples = limits.seconds * 120 + 1;
   const modes = Object.freeze(['slim', 'source', 'compact']);
 
   function sampleArguments(input, output) {
-    return ['-i', input, '-map', '0:v:0', '-an', '-vf', `fps=${sampleFps},scale=${sampleWidth}:${sampleHeight}:flags=area`,
-      '-pix_fmt', 'rgb24', '-threads:v', '1', '-frames:v', String(maxSamples), '-f', 'rawvideo', output];
+    return ['-i', input, '-map', '0:v:0', '-an', '-vf', `scale=${sampleWidth}:${sampleHeight}:flags=area`,
+      '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-threads:v', '1', '-frames:v', String(maxSamples), '-f', 'rawvideo', output];
+  }
+  function timelineArguments(input, output) {
+    return ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#' + maxSamples,
+      '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', '-o', output, input];
   }
   function isBlack(frame) {
     let bright = 0, total = 0;
@@ -58,57 +63,81 @@
     }
     return total <= 4 * sampleWidth * sampleHeight;
   }
-  function compactWindow(bytes, inputDuration) {
+  function compactWindow(bytes, times) {
     const count = bytes?.length / sampleBytes;
-    if (!Number.isInteger(count) || count < 2 || count > maxSamples) return null;
-    if (Number.isFinite(inputDuration) && Math.abs(count / sampleFps - inputDuration) > 0.2) return null;
+    if (!Number.isInteger(count) || count < 2 || count >= maxSamples ||
+        (times && (times.length !== count || times.some((time, i) => !Number.isFinite(time) || (i > 0 && time <= times[i - 1]))))) return null;
     const frames = Array.from({ length: count }, (_, i) => bytes.subarray(i * sampleBytes, (i + 1) * sampleBytes));
+    function samePhase(index, reference) {
+      return similarFrame(frames[index], frames[reference]) &&
+        (!times || index === count - 1 || Math.abs((times[index + 1] - times[index]) - (times[reference + 1] - times[reference])) <= .01);
+    }
     let startFrame = 0;
     while (startFrame < count && isBlack(frames[startFrame])) startFrame++;
-    if (count - startFrame < 3) return null;
+    if (count - startFrame < 2) return null;
     const first = frames[startFrame], length = count - startFrame;
     const firstChange = frames.findIndex((frame, i) => i > startFrame && !similarFrame(first, frame));
     // Verify two full copies and all remaining frames. A static shot or a
     // recurring transition by itself is insufficient evidence for a loop.
     if (firstChange !== -1) {
-      // Keep at least two output frames after rounding to the GIF cadence.
-      for (let period = Math.max(3, firstChange - startFrame + 1); period * 2 <= count && period < length - 1; period++) {
-        if (!similarFrame(first, frames[startFrame + period]) ||
+      for (let period = Math.max(2, firstChange - startFrame + 1); period * 2 <= count && period < length; period++) {
+        if (!samePhase(startFrame + period, startFrame) ||
             !similarFrame(frames[startFrame + (length - 1) % period], frames[count - 1])) continue;
         let offset = period + 1;
-        while (offset < length && similarFrame(frames[startFrame + offset % period], frames[startFrame + offset])) offset++;
+        while (offset < length && samePhase(startFrame + offset, startFrame + offset % period)) offset++;
         if (offset !== length) continue;
         const missing = Math.max(0, period * 2 - length);
         // An opening blackout can corroborate the missing tail of the
         // second cycle only when it matches the corresponding phase.
         let matched = 0;
-        while (matched < missing && similarFrame(frames[startFrame + length - period + matched], frames[startFrame - missing + matched])) matched++;
+        while (matched < missing && samePhase(startFrame - missing + matched, startFrame + length - period + matched)) matched++;
         if (matched === missing) return { startFrame, endFrame: startFrame + period, repeated: true };
       }
     }
     return startFrame ? { startFrame, endFrame: count, repeated: false } : null;
   }
-  function samplingFilter(window) {
-    const trim = window ? `fps=${sampleFps},trim=start_frame=${window.startFrame}:end_frame=${window.endFrame},setpts=PTS-STARTPTS,` : '';
+  function compactTiming(times, window, inputDuration) {
+    const first = times[window.startFrame], last = times[window.endFrame - 1];
+    const end = times[window.endFrame] ?? times[0] + inputDuration;
+    const totalTicks = Math.round((end - first) * 100);
+    const lastTick = Math.round((last - first) * 100);
+    if (!Number.isFinite(totalTicks) || !Number.isFinite(lastTick) || totalTicks <= lastTick) return null;
+    return { duration: totalTicks / 100, finalDelay: totalTicks - lastTick };
+  }
+  function trimFilter(window) {
+    return window ? `trim=start_frame=${window.startFrame}:end_frame=${window.endFrame},setpts=PTS-STARTPTS` : '';
+  }
+  function samplingFilter() {
     // Only shrink; narrower sources keep their original width.
-    return `${trim}fps=${preset.fps},scale=w='min(${preset.maxWidth},iw)':h=-1:flags=lanczos`;
+    return `fps=${preset.fps},scale=w='min(${preset.maxWidth},iw)':h=-1:flags=lanczos`;
   }
   function checkMode(mode) {
     if (!modes.includes(mode)) throw new Error('GIF 模式无效');
   }
   function argumentsFor(input, output, mode = 'slim', window) {
     checkMode(mode);
-    if (mode === 'source') return ['-i', input, '-i', 'palette.png', '-lavfi', '[0:v:0][1:v:0]paletteuse=dither=sierra2_4a',
-      '-an', '-fps_mode', 'passthrough', '-loop', '0', '-fs', String(limits.output), output];
+    if (mode !== 'slim') {
+      const trim = mode === 'compact' ? trimFilter(window) : '';
+      const graph = trim ? `[0:v:0]${trim}[cycle];[cycle][1:v:0]paletteuse=dither=sierra2_4a` :
+        '[0:v:0][1:v:0]paletteuse=dither=sierra2_4a';
+      const timing = mode === 'compact' ? ['-enc_time_base', '1:100'] : [];
+      if (mode === 'compact' && window) timing.push('-final_delay', String(window.finalDelay));
+      return ['-i', input, '-i', 'palette.png', '-lavfi', graph,
+        '-an', '-fps_mode', 'passthrough', ...timing, '-loop', '0', '-fs', String(limits.output), output];
+    }
     // Stable ordered dithering + rectangle diff keep the LZW input small.
-    const graph = `[0:v:0]${samplingFilter(mode === 'compact' ? window : undefined)}[sampled];[sampled][1:v:0]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`;
+    const graph = `[0:v:0]${samplingFilter()}[sampled];[sampled][1:v:0]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`;
     return ['-i', input, '-i', 'palette.png', '-lavfi', graph, '-an', '-fps_mode', 'passthrough',
       '-gifflags', '+offsetting+transdiff', '-loop', '0', '-fs', String(limits.output), output];
   }
   function paletteArguments(input, mode = 'slim', window) {
     checkMode(mode);
-    return ['-i', input, ...(mode === 'compact' ? ['-map', '0:v:0'] : []),
-      '-vf', mode === 'source' ? 'palettegen=stats_mode=full' : samplingFilter(mode === 'compact' ? window : undefined) + `,palettegen=stats_mode=full:max_colors=${preset.colors}`,
+    const palette = {
+      source: 'palettegen=stats_mode=full',
+      compact: [trimFilter(window), 'palettegen=stats_mode=full:max_colors=256:reserve_transparent=0'].filter(Boolean).join(','),
+      slim: samplingFilter() + `,palettegen=stats_mode=full:max_colors=${preset.colors}`
+    }[mode];
+    return ['-i', input, ...(mode === 'compact' ? ['-map', '0:v:0'] : []), '-vf', palette,
       '-frames:v', '1', '-update', '1', 'palette.png'];
   }
   function parseProbeOutput(code, text) {
@@ -118,7 +147,7 @@
     if (!Array.isArray(result.streams) || !result.streams.length) throw new Error('媒体没有可解码的视频流');
     return result;
   }
-  const api = { limits, preset, modes, sampleFps, validate, parseProbe, argumentsFor, paletteArguments, parseProbeOutput, sampleArguments, compactWindow };
+  const api = { limits, preset, modes, validate, parseProbe, argumentsFor, paletteArguments, parseProbeOutput, sampleArguments, timelineArguments, compactWindow, compactTiming };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.XCopyGif = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
