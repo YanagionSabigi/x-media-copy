@@ -139,7 +139,7 @@
     for (const item of images) {
       const local = item?.fileUrl ? fileImageUrl(item.fileUrl) : '';
       if (item?.fileUrl && !local) throw new Error('图片的本地文件引用无效');
-      if (/^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(item.dataUrl || '')) {
+      if (local || /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(item.dataUrl || '')) {
         imageHtml += `<img src="${escapeHtml(local || item.dataUrl)}" alt="" style="max-width:100%;height:auto;vertical-align:bottom">`;
       }
     }
@@ -149,7 +149,13 @@
     return { plain, html: `<div>${[body, link, imageHtml].filter(Boolean).join('<br><br>')}</div>` };
   }
 
-  const api = { cleanText, stripHashtags, canonicalPostUrl, canonicalProfileUrl, buildClipboardPayload, buildProfilePayload };
+  async function readImagePairs(urls, read) {
+    // Two 16 MiB originals expand to under 43 MiB of Base64 per response.
+    const pending = [];
+    for (let index = 0; index < urls.length; index += 2) pending.push(read(urls.slice(index, index + 2)));
+    return (await Promise.all(pending)).flat();
+  }
+  const api = { cleanText, stripHashtags, canonicalPostUrl, canonicalProfileUrl, buildClipboardPayload, buildProfilePayload, readImagePairs };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.XCopyCore = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

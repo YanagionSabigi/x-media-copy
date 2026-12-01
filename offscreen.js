@@ -87,10 +87,123 @@ export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
     clearTimeout(timer); clearInterval(heartbeat); ffmpeg.terminate(); active = null;
   }
 }
+const maxImageBytes = 16 * 1024 ** 2;
+
+async function originalBlob(url, signal) {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  signal.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(stop, 30000);
+  try { return await fetchMergeBlob(url, controller.signal); }
+  catch (error) {
+    if (controller.signal.aborted && !signal.aborted) throw new Error('读取合图原图超时，请重试');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+async function fetchMergeBlob(url, signal) {
+  const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`原图请求失败（HTTP ${response.status}）`);
+  }
+  if (response.url && (media.originalImageUrl(response.url) !== url || new URL(response.url).searchParams.get('name') !== 'orig')) {
+    await response.body?.cancel();
+    throw new Error('原图请求发生了意外跳转，未接受缩略图');
+  }
+  const mime = (response.headers.get('content-type') || '').split(';')[0].trim();
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime) || !response.body) {
+    await response.body?.cancel();
+    throw new Error('服务器没有返回可合成的原图');
+  }
+  const reader = response.body.getReader(), parts = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxImageBytes) {
+        await reader.cancel();
+        throw new Error('单张合图原图超过 16 MiB');
+      }
+      parts.push(value);
+    }
+    return new Blob(parts, { type: mime });
+  } finally { reader.releaseLock(); }
+}
+
+async function readMergeOriginals(urls) {
+  if (!Array.isArray(urls) || urls.length < 2 || urls.length > media.MAX_MEDIA ||
+      urls.some(url => !url || media.originalImageUrl(url) !== url)) throw new Error('合图原图列表无效');
+  const controller = new AbortController();
+  try {
+    const originals = new Array(urls.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, urls.length) }, async () => {
+      while (next < urls.length) {
+        const index = next++;
+        originals[index] = await originalBlob(urls[index], controller.signal);
+      }
+    }));
+    return originals;
+  } catch (error) {
+    controller.abort();
+    throw error;
+  }
+}
+
+let mergeActive = false;
+async function createMergedFile(urls, jobId) {
+  if (mergeActive) throw new Error('已有合图正在处理，请稍候');
+  mergeActive = true;
+  const heartbeat = setInterval(() => chrome.runtime.sendMessage({ type: 'mergeHeartbeat' }).catch(() => {}), 15000);
+  try {
+    const originals = await readMergeOriginals(urls);
+    return await mergeInWorker(originals, jobId);
+  } finally {
+    mergeActive = false;
+    clearInterval(heartbeat);
+  }
+}
+function mergeInWorker(originals, jobId) {
+  const worker = new Worker('merge-worker.js');
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => finish(null, '合图处理超时，请重试'), 90000);
+    function finish(result, error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.terminate();
+      if (error) { reject(new Error(error)); return; }
+      try {
+        if (result?.blob?.type !== 'image/png') throw new Error('合图 Worker 未生成 PNG');
+        const url = URL.createObjectURL(result.blob);
+        const expires = setTimeout(() => release(jobId), 3 * 60 * 1000);
+        blobs.set(jobId, { url, timer: expires });
+        resolve({ ok: true, url, size: result.blob.size, width: result.width, height: result.height });
+      } catch (failure) { reject(failure); }
+    }
+    worker.onmessage = ({ data }) => finish(data, data?.error);
+    worker.onerror = () => finish(null, '无法运行合图 Worker，请重试');
+    try { worker.postMessage(originals); }
+    catch (error) { finish(null, error.message); }
+  });
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.target !== 'offscreen') return false;
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('background.js') && sender.url !== undefined) {
     respond({ ok: false, error: '转换请求来源无效' }); return false;
+  }
+  if (message.type === 'mergePng') {
+    Promise.resolve().then(() => createMergedFile(message.urls, message.jobId))
+      .then(respond, error => respond({ ok: false, error: error.message }));
+    return true;
   }
   if (message.type === 'convertGif') {
     const id = message.conversionId;

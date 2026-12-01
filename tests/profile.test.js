@@ -194,7 +194,7 @@ test("a four-photo post split into four grid cells is selected as one post with 
   } finally { setup.dom.window.close(); }
 });
 
-test("copy reads all twenty selected images in requests of at most twenty urls", async () => {
+test("copy reads all twenty selected images in bounded pairs", async () => {
   const records = [];
   for (let id = 0; id < 20; id++) records.push({ postId: 300 + id, media: [{ type: "photo", url: ORIG(`K${id}`) }] });
   const setup = profileFixture({
@@ -210,21 +210,21 @@ test("copy reads all twenty selected images in requests of at most twenty urls",
     setup.copyButton().click();
     await until(() => setup.writes.length || setup.document.querySelector(".x-copy-toast-error"));
     const batches = setup.imageCalls();
-    assert.equal(batches.length, 1, "twenty images fit in one request");
-    assert.equal(batches[0].urls.length, 20);
+    assert.equal(batches.length, 10);
+    assert.ok(batches.every(batch => batch.pair && batch.urls.length === 2));
     assert.equal(batches.flatMap(call => call.urls).length, 20);
     assert.equal(setup.writes.length, 1);
     assert.equal((setup.writes[0].html.match(/<img/g) || []).length, 20);
   } finally { setup.dom.window.close(); }
 });
 
-test("splits a batch that exceeds the per-batch byte limit", async () => {
+test("keeps the original order across large photo pairs", async () => {
   const keys = Array.from({ length: 20 }, (unused, index) => `S${index}`);
   const setup = profileFixture({
     html: header() + tile(401, "S0"),
     records: [{ postId: 401, media: keys.map(key => ({ type: "photo", url: ORIG(key) })) }],
     message: request => {
-      if (request.urls.length > 4) throw new Error("原图合计超过 24 MiB，无法安全写入剪贴板");
+      assert.ok(request.pair && request.urls.length <= 2);
       return request.urls.map(url => ({ url, dataUrl: "data:image/jpeg;base64,AAAA", size: 10 }));
     }
   });
@@ -235,9 +235,9 @@ test("splits a batch that exceeds the per-batch byte limit", async () => {
     assert.match(setup.count(), /已选 20 张图 \/ 1 帖/);
     setup.copyButton().click();
     await until(() => setup.writes.length || setup.document.querySelector(".x-copy-toast-error"));
-    assert.equal(setup.writes.length, 1, "a split batch still copies");
+    assert.equal(setup.writes.length, 1);
     assert.equal((setup.writes[0].html.match(/<img/g) || []).length, 20);
-    assert.ok(setup.imageCalls().every(call => call.urls.length <= 20));
+    assert.deepEqual(setup.imageCalls().flatMap(call => call.urls), keys.map(ORIG));
   } finally { setup.dom.window.close(); }
 });
 

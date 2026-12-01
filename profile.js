@@ -8,7 +8,7 @@
   const mediaTools = globalThis.XCopyMedia;
   const MEDIA_TAB = /^\/([a-zA-Z0-9_]{1,15})\/media\/?$/i;
   const TILE_HREF = /\/status\/\d+(?:\/(?:photo|video)\/\d+)?/;
-  const LIMIT = 20, MAX_BATCH = 20, TOTAL_BYTES = 80 * 1024 ** 2;
+  const LIMIT = 20, TOTAL_BYTES = 80 * 1024 ** 2;
   const selected = new Map();
   const contextError = error => invalidated || /extension context (?:was )?invalidated/i.test(error?.message || "");
   let invalidated = false, mode = false, busy = false, toolbar, countNode, copyNode, toggleNode;
@@ -307,30 +307,14 @@ let layer = null, keyOwners = null, marked = [];
     return bio?.parentElement || name.parentElement || document.body;
   }
 
-  async function readGroup(urls, owner) {
-    try {
-      return await send({ type: "prepareImages", urls, owner });
-    } catch (error) {
-      // The worker caps a batch at 20 URLs and 24 MiB; halve it until it fits.
-      if (urls.length === 1 || !/24 MiB|过大|图片列表无效/.test(error?.message || "")) throw error;
-      const middle = Math.ceil(urls.length / 2);
-      return [...await readGroup(urls.slice(0, middle), owner), ...await readGroup(urls.slice(middle), owner)];
-    }
-  }
-
   async function readImages(urls, owner) {
-    const images = [];
-    let bytes = 0, done = 0;
-    for (let index = 0; index < urls.length; index += MAX_BATCH) {
-      const group = urls.slice(index, index + MAX_BATCH);
-      for (const image of await readGroup(group, owner)) {
-        images.push(image);
-        bytes += Number(image?.size) || 0;
-      }
-      done += group.length;
+    let bytes = 0;
+    const images = await core.readImagePairs(urls, async pair => {
+      const batch = await send({ type: 'prepareImages', urls: pair, owner, pair: true });
+      for (const image of batch) bytes += Number(image?.size) || 0;
       if (bytes > TOTAL_BYTES) throw new Error(`所选原图合计超过 ${Math.round(TOTAL_BYTES / 1024 ** 2)} MiB 处理上限，请少选几张再复制`);
-      if (done < urls.length) toast(`正在读取原图 ${done}/${urls.length}`);
-    }
+      return batch;
+    });
     if (images.length !== urls.length || images.some(image => !image)) throw new Error("原图没有全部读取成功，请重试");
     return images;
   }
@@ -367,16 +351,23 @@ let layer = null, keyOwners = null, marked = [];
       const images = await readImages(urls, owner);
       if (mediaHandle() !== handle) throw new Error("页面已切换，请重新选择要复制的帖子");
       assertContext();
-      await clipboard.writeProfile({
+      const receipt = await clipboard.writeProfile({
         name: author.name,
         handle: author.handle || `@${handle}`,
         bio: author.bio,
         bioTranslation: author.bioTranslation,
         profileUrl: `https://x.com/${handle}`,
         images,
-        onStage: () => toast("原图较多，正在保存本地副本以便 QQ 完整粘贴，请保持此页激活")
+        onStage: () => toast("原图较多，正在保存本地副本以便 QQ 完整粘贴，请保持此页激活"),
+        beforeWrite: () => {
+          if (mediaHandle() !== handle) throw new Error("页面已切换，请重新选择要复制的帖子");
+          assertContext();
+        }
       });
       toast(`已复制作者信息与 ${images.length} 张原图（${entries.length} 帖），可粘贴`);
+      void receipt?.confirmed.then(confirmed => {
+        if (!confirmed && mediaHandle() === handle && !busy) toast('已复制，可粘贴；未能确认本地图片文件的保留状态', true);
+      });
     } catch (error) {
       showError(error);
     } finally {

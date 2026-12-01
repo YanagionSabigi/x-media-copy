@@ -10,7 +10,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
   function createService(api, dependencies = {}) {
     const request = dependencies.fetch || fetch;
     const now = dependencies.now || Date.now;
-    const IMAGE_LIMIT = 24 * 1024 ** 2;
+    const IMAGE_LIMIT = 24 * 1024 ** 2, ORIGINAL_LIMIT = 16 * 1024 ** 2;
     const CACHE_LIMIT = 16 * 1024 ** 2, PREFETCH_LIMIT = 8 * 1024 ** 2;
     const PREFETCH_RAW_LIMIT = 3 * 1024 ** 2 - 128, CACHE_TTL = 120000;
     const originalCache = new Map(), pendingImages = new Map(), imageQueue = [], owners = new Map();
@@ -18,7 +18,8 @@ if (typeof importScripts === 'function') importScripts('media.js');
     let cachedImageBytes = 0, activeImages = 0, activePrefetch = 0, expiryTimer;
     let jobs = [], gifQueue = Promise.resolve(), creating, stagingMerged = false;
     let mergedFiles = [], activeMergedFile = null, mergedFileQueue = Promise.resolve();
-    let clipboardBatches = [], activeClipboardBatch = null, clipboardBatchQueue = Promise.resolve(), stagingClipboard = false;
+    let clipboardBatches = [], activeClipboardBatch = null, clipboardBatchQueue = Promise.resolve(), clipboardUpload = null;
+    const downloadWaiters = new Map();
     const mergedFileStore = api.storage.local;
     const ready = (async () => {
       const saved = await api.storage.session.get('jobs');
@@ -27,6 +28,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
         if (job.downloadId) {
           const [item] = await api.downloads.search({ id: job.downloadId });
           job.status = item?.state === 'complete' ? 'complete' : item?.state === 'in_progress' ? 'downloading' : 'failed';
+          if (formatFor(job) === 'gif' && job.status === 'complete') job.fileUrl = availableGifUrl(item) || undefined;
         } else job.status = 'failed';
         if (job.status === 'failed') job.error = '扩展后台已重启，请重试此任务';
       }
@@ -59,7 +61,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
     async function ensureOffscreen() {
       const contexts = await api.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [api.runtime.getURL('offscreen.html')] });
       if (contexts.length) return;
-      if (!creating) creating = api.offscreen.createDocument({ url: 'offscreen.html', reasons: ['WORKERS', 'BLOBS'], justification: 'Convert downloaded X video or animation to GIF locally and retain its download URL.' }).finally(() => { creating = null; });
+      if (!creating) creating = api.offscreen.createDocument({ url: 'offscreen.html', reasons: ['WORKERS', 'BLOBS'], justification: 'Process X videos and photos locally and retain their temporary download URLs.' }).finally(() => { creating = null; });
       await creating;
     }
     async function offscreen(message) {
@@ -208,7 +210,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
         if (response.url && (media.originalImageUrl(response.url) !== url || new URL(response.url).searchParams.get('name') !== 'orig')) throw new Error('原图请求发生了意外跳转，未接受缩略图');
         const type = (response.headers.get('content-type') || '').split(';')[0].trim();
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) throw new Error('服务器没有返回可复制的原图');
-        const bytes = await readLimited(response, () => work.foreground.size ? 16 * 1024 ** 2 : PREFETCH_RAW_LIMIT, controller.signal);
+        const bytes = await readLimited(response, () => work.foreground.size ? ORIGINAL_LIMIT : PREFETCH_RAW_LIMIT, controller.signal);
         let binary = '';
         for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
         const image = { url, dataUrl: `data:${type};base64,${btoa(binary)}`, size: bytes.length, type };
@@ -268,8 +270,8 @@ if (typeof importScripts === 'function') importScripts('media.js');
         if (!originalCache.has(url) && pendingImages.get(url) !== work) owner.urls.delete(url);
       }
     }
-    async function prepareImages(urls, owner, speculative = false) {
-      if (!Array.isArray(urls) || urls.length > media.MAX_MEDIA) throw new Error('图片列表无效');
+    async function prepareImages(urls, owner, speculative = false, pair = false) {
+      if (!Array.isArray(urls) || urls.length > (pair ? 2 : media.MAX_MEDIA)) throw new Error('图片列表无效');
       for (const url of urls) if (!media.originalImageUrl(url) || media.originalImageUrl(url) !== url) throw new Error('只能读取有效的 orig 原图地址');
       if (owner.batches.size >= 64) throw new Error('图片请求过多，请稍后重试');
       const batch = { allowed: new Set(urls) };
@@ -285,7 +287,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
             const cost = speculative ? image.dataUrl.length * 2 : image.size;
             if (speculative && total + cost > PREFETCH_LIMIT) continue;
             total += cost;
-            if (!speculative && total > IMAGE_LIMIT) throw new Error('原图合计超过 24 MiB，无法安全写入剪贴板');
+            if (!speculative && !pair && total > IMAGE_LIMIT) throw new Error('原图合计超过 24 MiB，无法安全写入剪贴板');
             result[index] = image;
           } catch (error) { if (!speculative) failure ||= error; }
         }
@@ -381,7 +383,12 @@ if (typeof importScripts === 'function') importScripts('media.js');
     async function downloadChanged(delta) {
       await ready;
       const job = jobs.find(item => item.downloadId === delta.id);
-      if (!job || !['complete', 'interrupted'].includes(delta.state?.current)) return;
+      if (!job) return;
+      if (delta.exists?.current === false && job.fileUrl) {
+        delete job.fileUrl;
+        await save(job, false);
+      }
+      if (!['complete', 'interrupted'].includes(delta.state?.current)) return;
       if (job.status !== 'cancelled') {
         job.status = delta.state.current === 'complete' ? 'complete' : 'failed';
         job.error = job.status === 'failed' ? `下载中断：${delta.error?.current || '请重试'}` : '';
@@ -398,7 +405,40 @@ if (typeof importScripts === 'function') importScripts('media.js');
       await save(job);
       if (job.extension === 'gif') try { await offscreen({ type: 'releaseBlob', jobId: job.id }); } catch { /* No surviving offscreen document. */ }
     }
-    api.downloads.onChanged.addListener(delta => { void downloadChanged(delta).catch(() => {}); });
+    api.downloads.onChanged.addListener(delta => {
+      const state = delta.state?.current;
+      if (state === 'complete' || state === 'interrupted') downloadWaiters.get(delta.id)?.(state);
+      void downloadChanged(delta).catch(() => {});
+    });
+    function waitForDownload(id, description, signal) {
+      return new Promise((resolve, reject) => {
+        let done = false;
+        function finish(item, error) {
+          if (done) return;
+          done = true;
+          cancelTimer(timer);
+          downloadWaiters.delete(id);
+          signal?.removeEventListener('abort', abort);
+          if (error) reject(error); else resolve(item);
+        }
+        function abort() { finish(null, new Error(description + '保存已取消')); }
+        async function check(state) {
+          try {
+            if (state === 'interrupted') throw new Error(description + '保存中断，复制未完成');
+            const [item] = await api.downloads.search({ id });
+            if (item?.state === 'complete') finish(item);
+            else if (item?.state === 'interrupted') throw new Error(description + '保存中断，复制未完成');
+            else if (state === 'timeout') throw new Error('等待' + description + '保存超时，复制未完成');
+          } catch (error) { finish(null, error); }
+        }
+        const timer = later(() => void check('timeout'), 30000);
+        downloadWaiters.set(id, state => void check(state));
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) abort();
+        // A small file can complete before downloads.download returns its id.
+        else void check();
+      });
+    }
     const saveMergedFiles = () => mergedFileStore.set({mergedClipboardFiles:mergedFiles,activeMergedClipboardId:activeMergedFile});
     function withMergedFileLock(operation) {
       const result = mergedFileQueue.then(operation);
@@ -413,26 +453,42 @@ if (typeof importScripts === 'function') importScripts('media.js');
     }
     // QQ can read a local file path in pasted HTML even when the combined
     // data-URI record is too large; use the same safe path encoder as merging.
+    function availableGifUrl(item) {
+      return item?.state === 'complete' && item.exists !== false && /\.gif$/i.test(item.filename || '') ? localFileUrl(item.filename) : '';
+    }
     function localFileUrl(filename) {
       const normalized = filename?.replace(/\\/g, '/');
       if (!normalized || normalized.startsWith('//') || !/^(?:[a-z]:\/|\/)/i.test(normalized)) return '';
       const pathname = normalized.split('/').map(encodeURIComponent).join('/').replace(/^([a-z])%3A\//i, '$1:/');
       return 'file://' + (pathname.startsWith('/') ? '' : '/') + pathname;
     }
+    function ownsClipboardDownload(item, file) {
+      if (!item) return false;
+      if (file.filename) return item.filename === file.filename;
+      const folder = '/X/clipboard/';
+      const path = item.filename?.replace(/\\/g, '/') || '';
+      if (path.endsWith(folder + file.leaf)) return true;
+      if (item.byExtensionId !== api.runtime.id || !path.includes(folder)) return false;
+      const actual = path.slice(path.lastIndexOf(folder) + folder.length);
+      const dot = file.leaf.lastIndexOf('.'), extension = file.leaf.slice(dot);
+      const prefix = file.leaf.slice(0, dot) + ' (';
+      return dot > 0 && actual.startsWith(prefix) && actual.endsWith(extension) &&
+        /^\d+\)$/.test(actual.slice(prefix.length, -extension.length));
+    }
     async function removeClipboardBatch(batch) {
       for (const file of batch.files) {
         const [item] = await api.downloads.search({id:file.id});
-        const sameFile = item && (file.filename ? item.filename === file.filename : item.filename?.replace(/\\/g,'/').endsWith('/X/clipboard/'+file.leaf));
-        if (sameFile && item.exists !== false) {
+        if (ownsClipboardDownload(item, file) && item.exists !== false) {
           if (item.state === 'in_progress') await api.downloads.cancel(file.id);
           await api.downloads.removeFile(file.id);
         }
       }
     }
     async function cleanClipboardBatches(limit) {
-      const keep = new Set(clipboardBatches.filter(batch => batch.id === activeClipboardBatch || batch.pendingUntil > now()).map(batch => batch.id));
+      const keep = new Set(clipboardBatches.filter(batch => batch.id === activeClipboardBatch ||
+        (batch.uploading ? batch === clipboardUpload?.batch : batch.pendingUntil > now())).map(batch => batch.id));
       for (const batch of clipboardBatches.slice().reverse()) {
-        if (keep.size < limit && now() - batch.createdAt < 24 * 60 * 60 * 1000) keep.add(batch.id);
+        if (!batch.uploading && keep.size < limit && now() - batch.createdAt < 24 * 60 * 60 * 1000) keep.add(batch.id);
       }
       let failed = false;
       for (const batch of clipboardBatches.slice()) {
@@ -464,9 +520,9 @@ if (typeof importScripts === 'function') importScripts('media.js');
       }
       await saveMergedFiles();
     }
-    async function stageMergedImage(message, sender) {
+    function validateMergedData(message) {
       const prefix = 'data:image/png;base64,';
-      if (!/^\d{1,30}$/.test(message.postId) || typeof message.dataUrl !== 'string' ||
+      if (typeof message.dataUrl !== 'string' ||
           !message.dataUrl.startsWith(prefix) || message.dataUrl.length > prefix.length + 48 * 1024 ** 2) throw new Error('无损合图数据无效或超过 36 MiB');
       const encoded = message.dataUrl.slice(prefix.length);
       if (encoded.length < 44 || encoded.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error('无损 PNG 数据无效');
@@ -474,32 +530,47 @@ if (typeof importScripts === 'function') importScripts('media.js');
       const view = new DataView(header.buffer);
       if (![137,80,78,71,13,10,26,10].every((value,index) => header[index] === value) ||
           view.getUint32(8) !== 13 || String.fromCharCode(...header.slice(12,16)) !== 'IHDR') throw new Error('无损 PNG 数据无效');
-      const width = view.getUint32(16), height = view.getUint32(20);
-      if (!width || !height || width > 32767 || height > 32767 || width * height > 120000000) throw new Error('合图尺寸超过处理上限');
-      let downloadId;
+      validateMergedDimensions(view.getUint32(16), view.getUint32(20));
+    }
+    function validateMergedDimensions(width, height) {
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+          width > 32767 || height > 32767 || width * height > 120000000) throw new Error('合图尺寸超过处理上限');
+    }
+    async function stageMergedImage(message, sender) {
+      if (!/^\d{1,30}$/.test(message.postId)) throw new Error('帖子编号无效');
+      const fromOriginals = message.type === 'mergeAndStageImage';
+      if (fromOriginals) {
+        const { urls } = message;
+        if (!Array.isArray(urls) || urls.length < 2 || urls.length > media.MAX_MEDIA ||
+            urls.some(url => !url || media.originalImageUrl(url) !== url)) throw new Error('合图原图列表无效');
+      } else validateMergedData(message);
+      let downloadId, mergeJobId;
       try {
         if (mergedFiles.some(file => file.pendingUntil > now())) throw new Error('另一张合图正在写入剪贴板，请稍后重试');
         await cleanMergedFiles(2);
         if (mergedFiles.length >= 3) throw new Error('合图缓存清理失败，请检查下载目录的文件权限后重试');
-        const leaf = `${message.postId}_${crypto.randomUUID()}.png`;
-        const id = await api.downloads.download({url:message.dataUrl,filename:`X/clipboard/${leaf}`,conflictAction:'uniquify',saveAs:false});
-        downloadId = id;
-        mergedFiles.push({id,createdAt:now(),tabId:sender.tab.id,leaf,pendingUntil:now()+120000});
-        await saveMergedFiles();
-        for (let attempt = 0; attempt < 300; attempt++) {
-          const [item] = await api.downloads.search({id});
-          if (item?.state === 'interrupted') throw new Error('无损合图文件保存中断，复制未完成');
-          if (item?.state === 'complete') {
-            const filename = item.filename?.replace(/\\/g, '/');
-            if (item.exists === false || !filename || filename.startsWith('//') || !/^(?:[a-z]:\/|\/)/i.test(filename)) throw new Error('无法取得合图的本地文件，复制未完成');
-            const pathname = filename.split('/').map(encodeURIComponent).join('/').replace(/^([a-z])%3A\//i, '$1:/');
-            mergedFiles.find(file => file.id === id).filename = item.filename;
-            await saveMergedFiles();
-            return {fileUrl:'file://' + (pathname.startsWith('/') ? '' : '/') + pathname, downloadId:id};
-          }
-          await new Promise(resolve => later(resolve,100));
+        const token = crypto.randomUUID();
+        let url = message.dataUrl;
+        if (fromOriginals) {
+          mergeJobId = 'merge-' + token;
+          const result = await offscreen({ type: 'mergePng', jobId: mergeJobId, urls: message.urls });
+          if (!result.url?.startsWith(`blob:chrome-extension://${api.runtime.id}/`) ||
+              !Number.isInteger(result.size) || result.size <= 0 || result.size > 36 * 1024 ** 2) throw new Error('合图 Worker 未返回有效的 PNG');
+          validateMergedDimensions(result.width, result.height);
+          url = result.url;
         }
-        throw new Error('等待无损合图文件保存超时，复制未完成');
+        const leaf = `${message.postId}_${token}.png`;
+        const id = await api.downloads.download({ url, filename: `X/clipboard/${leaf}`, conflictAction: 'uniquify', saveAs: false });
+        downloadId = id;
+        const file = { id, createdAt: now(), tabId: sender.tab.id, leaf, pendingUntil: now() + 120000 };
+        mergedFiles.push(file);
+        await saveMergedFiles();
+        const item = await waitForDownload(id, '无损合图文件');
+        const fileUrl = localFileUrl(item.filename);
+        if (item.exists === false || !fileUrl) throw new Error('无法取得合图的本地文件，复制未完成');
+        file.filename = item.filename;
+        await saveMergedFiles();
+        return { fileUrl, downloadId: id };
       } catch (error) {
         const file = mergedFiles.find(record => record.id === downloadId);
         if (file) {
@@ -508,84 +579,125 @@ if (typeof importScripts === 'function') importScripts('media.js');
           await saveMergedFiles();
         }
         throw error;
-      } finally { stagingMerged = false; }
+      } finally {
+        if (mergeJobId) void offscreen({ type: 'releaseBlob', jobId: mergeJobId }).catch(() => {});
+      }
     }
-    // When a post has many large originals, the inline data-URI HTML exceeds
-    // the 16 MiB rich-text record QQ will paste. Save each original once and
-    // reference it by local path, exactly like the verified merged-image path.
-    async function stageClipboardImages(message, sender) {
-      if (stagingClipboard) throw new Error('正在保存另一批原图，请稍后重试');
-      stagingClipboard = true;
-      const batchId = crypto.randomUUID();
-      let created = null, files = [];
+    async function newClipboardBatch(message, sender, upload = false) {
+      if (clipboardUpload) throw new Error('正在保存另一批原图，请稍后重试');
+      const { urls, postId, mediaIndexes } = message;
+      if (!Array.isArray(urls) || !urls.length || urls.length > media.MAX_MEDIA) throw new Error('图片列表无效');
+      if (urls.some(url => !media.originalImageUrl(url) || media.originalImageUrl(url) !== url)) throw new Error('只能读取有效的 orig 原图地址');
+      if (postId !== undefined && !/^\d{1,30}$/.test(String(postId))) throw new Error('图片编号无效');
+      if (mediaIndexes !== undefined && (!Array.isArray(mediaIndexes) || mediaIndexes.length !== urls.length ||
+          mediaIndexes.some(value => !Number.isInteger(value) || value < 0 || value > 999))) throw new Error('图片编号无效');
+      if (await cleanClipboardBatches(2) || clipboardBatches.length >= 3) throw new Error('原图副本缓存清理失败，请检查下载目录权限后重试');
+      const id = crypto.randomUUID();
+      return {
+        id, owner: ownerKey(sender), createdAt: now(), pendingUntil: now() + 10 * 60 * 1000,
+        files: [], ...(upload && { uploading: true })
+      };
+    }
+    async function saveClipboardOriginal(batch, message, index, dataUrl) {
+      const extension = dataUrl.startsWith('data:image/png') ? 'png' : dataUrl.startsWith('data:image/webp') ? 'webp' : 'jpg';
+      const ordinal = message.mediaIndexes ? message.mediaIndexes[index] + 1 : index + 1;
+      const leaf = (message.postId ?? batch.id) + '_' + ordinal + '.' + extension;
+      const id = await api.downloads.download({ url: dataUrl, filename: 'X/clipboard/' + leaf, conflictAction: 'uniquify', saveAs: false });
+      batch.files.push({ id, leaf, index });
+    }
+    async function completeClipboardBatch(batch) {
+      const { files } = batch;
+      files.sort((a, b) => a.index - b.index);
+      const controller = new AbortController();
+      let results;
       try {
-        if (!Array.isArray(message.urls) || !message.urls.length || message.urls.length > media.MAX_MEDIA) throw new Error('图片列表无效');
-        if (await cleanClipboardBatches(2)) throw new Error('原图副本缓存清理失败，请检查下载目录权限后重试');
-        if (clipboardBatches.length >= 3) throw new Error('原图副本缓存清理失败，请检查下载目录权限后重试');
-        const mediaIndexes = message.mediaIndexes;
-        if (message.postId !== undefined && !/^\d{1,30}$/.test(String(message.postId))) throw new Error('图片编号无效');
-        if (mediaIndexes !== undefined && (!Array.isArray(mediaIndexes) || mediaIndexes.length !== message.urls.length ||
-            mediaIndexes.some(value => !Number.isInteger(value) || value < 0 || value > 999))) throw new Error('图片编号无效');
-        const prefix = message.postId === undefined ? batchId : String(message.postId);
-        // Read and save one original at a time. The 24 MiB worker limit is per
-        // read batch, so a 20-photo post whose originals total more than that
-        // can still be staged without ever assembling the whole batch in RAM.
+        results = await Promise.all(files.map(file => waitForDownload(file.id, '原图副本', controller.signal)));
+      } finally { controller.abort(); }
+      const fileUrls = results.map((item, index) => {
+        const fileUrl = localFileUrl(item.filename);
+        if (item.exists === false || !fileUrl) throw new Error('无法取得原图副本的本地文件，复制未完成');
+        files[index].filename = item.filename;
+        return fileUrl;
+      });
+      delete batch.uploading;
+      batch.pendingUntil = now() + 10 * 60 * 1000;
+      if (!clipboardBatches.includes(batch)) clipboardBatches.push(batch);
+      await saveClipboardBatches();
+      return { batchId: batch.id, fileUrls };
+    }
+    async function discardClipboardBatch(batch) {
+      clipboardBatches = clipboardBatches.filter(record => record.id !== batch.id);
+      await saveClipboardBatches().catch(() => {});
+      for (const file of batch.files) {
+        try { await api.downloads.cancel(file.id); } catch { /* Already terminal. */ }
+        try { await api.downloads.removeFile(file.id); } catch { /* Already gone. */ }
+      }
+    }
+    async function stageClipboardImages(message, sender) {
+      const batch = await newClipboardBatch(message, sender);
+      try {
         let next = 0, failure;
         const workers = Array.from({ length: Math.min(3, message.urls.length) }, async () => {
           while (!failure && next < message.urls.length) {
             const index = next++;
+            const owner = imageOwner(sender, 'stage_' + batch.id.slice(0, 8) + '_' + index);
             try {
-              const owner = imageOwner(sender, `stage_${batchId.slice(0, 8)}_${index}`);
-              let images;
-              try {
-                images = await prepareImages([message.urls[index]], owner, false);
-              } finally {
-                releaseOwner(owner);
-              }
-              const image = images?.[0];
+              const [image] = await prepareImages([message.urls[index]], owner, false);
               if (!image?.dataUrl) throw new Error('原图没有全部读取成功，无法保存本地副本');
-              const dataUrl = String(image.dataUrl);
-              const extension = dataUrl.startsWith('data:image/png') ? 'png' : dataUrl.startsWith('data:image/webp') ? 'webp' : 'jpg';
-              const ordinal = mediaIndexes ? mediaIndexes[index] + 1 : index + 1;
-              const leaf = `${prefix}_${ordinal}.${extension}`;
-              const id = await api.downloads.download({ url: dataUrl, filename: `X/clipboard/${leaf}`, conflictAction: 'uniquify', saveAs: false });
-              files.push({ id, leaf, index });
+              await saveClipboardOriginal(batch, message, index, image.dataUrl);
             } catch (error) { failure ||= error; }
+            finally { releaseOwner(owner); }
           }
         });
         await Promise.all(workers);
         if (failure) throw failure;
-        files.sort((a, b) => a.index - b.index);
-        const deadline = now() + 30000;
-        for (;;) {
-          const results = await Promise.all(files.map(file => api.downloads.search({ id: file.id }).then(items => items[0])));
-          if (results.some(item => item?.state === 'interrupted')) throw new Error('原图副本保存中断，复制未完成');
-          if (results.every(item => item?.state === 'complete')) {
-            const fileUrls = results.map((item, index) => {
-              const fileUrl = localFileUrl(item?.filename);
-              if (item?.exists === false || !fileUrl) throw new Error('无法取得原图副本的本地文件，复制未完成');
-              files[index].filename = item.filename;
-              return fileUrl;
-            });
-            created = { id: batchId, createdAt: now(), pendingUntil: now() + 10 * 60 * 1000, files };
-            clipboardBatches.push(created);
-            await saveClipboardBatches();
-            return { batchId, fileUrls };
-          }
-          if (now() > deadline) throw new Error('等待原图副本保存超时，复制未完成');
-          await new Promise(resolve => later(resolve, 100));
-        }
+        return await completeClipboardBatch(batch);
       } catch (error) {
-        if (created) {
-          clipboardBatches = clipboardBatches.filter(batch => batch.id !== created.id);
-          await saveClipboardBatches().catch(() => {});
-        }
-        for (const file of files) {
-          try { await api.downloads.cancel(file.id); } catch { /* Already terminal. */ }
-          try { await api.downloads.removeFile(file.id); } catch { /* Already gone. */ }
-        }
+        await discardClipboardBatch(batch);
         throw error;
-      } finally { stagingClipboard = false; }
+      }
+    }
+    async function handleClipboardUpload(message, sender) {
+      const { phase, batchId, index, dataUrl } = message;
+      if (phase === 'begin') {
+        const batch = await newClipboardBatch(message, sender, true);
+        const upload = { batch, options: message };
+        upload.timer = later(() => void withClipboardBatchLock(async () => {
+          if (clipboardUpload !== upload) return;
+          clipboardUpload = null;
+          await discardClipboardBatch(batch);
+        }).catch(() => {}), 120000);
+        upload.timer?.unref?.();
+        clipboardUpload = upload;
+        clipboardBatches.push(batch);
+        return { batchId: batch.id };
+      }
+      const upload = clipboardUpload;
+      if (!upload || upload.batch.id !== batchId || upload.batch.owner !== ownerKey(sender)) throw new Error('原图副本来源无效');
+      const { batch, options } = upload;
+      if (phase === 'append') {
+        if (index !== batch.files.length || index >= options.urls.length) throw new Error('原图副本顺序无效');
+        const prefix = typeof dataUrl === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/.exec(dataUrl)?.[0];
+        const length = prefix && dataUrl.length - prefix.length;
+        if (!length || length > Math.ceil(ORIGINAL_LIMIT / 3) * 4 || length % 4 ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(dataUrl.slice(prefix.length))) throw new Error('原图副本数据无效或超过 16 MiB');
+        const bytes = length / 4 * 3 - (dataUrl.endsWith('==') ? 2 : Number(dataUrl.endsWith('=')));
+        if (bytes > ORIGINAL_LIMIT) throw new Error('原图副本超过处理上限');
+        await saveClipboardOriginal(batch, options, index, dataUrl);
+        await saveClipboardBatches();
+        return true;
+      }
+      try {
+        if (phase === 'abort') { await discardClipboardBatch(batch); return true; }
+        if (phase !== 'finish' || batch.files.length !== options.urls.length) throw new Error('原图副本不完整');
+        return await completeClipboardBatch(batch);
+      } catch (error) {
+        await discardClipboardBatch(batch);
+        throw error;
+      } finally {
+        cancelTimer(upload.timer);
+        clipboardUpload = null;
+      }
     }
     async function handle(message, sender) {
       const kind = senderKind(sender);
@@ -598,7 +710,21 @@ if (typeof importScripts === 'function') importScripts('media.js');
         return true;
       }
       if (message.type === 'getJobs') return jobs.filter(job => kind !== 'page' || job.tabId === sender.tab.id).map(job => ({ ...job }));
-      if (message.type === 'stageMergedImage' && kind === 'page') {
+      if (message.type === 'getGifClipboardFiles' && kind === 'page') {
+        if (!Array.isArray(message.ids) || message.ids.length > media.MAX_MEDIA ||
+            message.ids.some(id => typeof id !== 'string' || !id || id.length > 100)) throw new Error('GIF 文件列表无效');
+        const ids = new Set(message.ids);
+        const candidates = jobs.filter(job => ids.has(job.id) && job.tabId === sender.tab.id &&
+          job.status === 'complete' && formatFor(job) === 'gif' && Number.isInteger(job.downloadId));
+        const files = await Promise.all(candidates.map(async job => {
+          const [item] = await api.downloads.search({ id: job.downloadId });
+          const fileUrl = availableGifUrl(item);
+          return fileUrl ? { id: job.id, index: job.index, fileUrl } : null;
+        }));
+        return files.filter(Boolean);
+      }
+      if (message.type === 'mergeHeartbeat' && kind === 'offscreen') return stagingMerged;
+      if (['stageMergedImage', 'mergeAndStageImage'].includes(message.type) && kind === 'page') {
         if (stagingMerged) throw new Error('正在准备另一张合图，请稍后重试');
         stagingMerged = true;
         return withMergedFileLock(() => stageMergedImage(message,sender)).finally(() => { stagingMerged = false; });
@@ -611,10 +737,12 @@ if (typeof importScripts === 'function') importScripts('media.js');
         await cleanMergedFiles(3);
         return true;
       });
-      if (message.type === 'stageClipboardImages' && kind === 'page') return withClipboardBatchLock(() => stageClipboardImages(message, sender));
+      if (message.type === 'stageClipboardImages' && kind === 'page') {
+        return withClipboardBatchLock(() => message.phase ? handleClipboardUpload(message, sender) : stageClipboardImages(message, sender));
+      }
       if (['confirmClipboardImages','releaseClipboardImages'].includes(message.type) && kind === 'page') return withClipboardBatchLock(async () => {
         const batch = clipboardBatches.find(record => record.id === message.batchId);
-        if (!batch) throw new Error('原图副本来源无效');
+        if (!batch || batch.uploading || (batch.owner && batch.owner !== ownerKey(sender))) throw new Error('原图副本来源无效');
         if (message.type === 'confirmClipboardImages') {
           delete batch.pendingUntil;
           activeClipboardBatch = batch.id;
@@ -628,7 +756,10 @@ if (typeof importScripts === 'function') importScripts('media.js');
         }
         return true;
       });
-      if (['prepareImages', 'prefetchImages'].includes(message.type) && kind === 'page') return prepareImages(message.urls, imageOwner(sender, message.owner), message.type === 'prefetchImages');
+      if (['prepareImages', 'prefetchImages'].includes(message.type) && kind === 'page') {
+        const speculative = message.type === 'prefetchImages';
+        return prepareImages(message.urls, imageOwner(sender, message.owner), speculative, !speculative && message.pair === true);
+      }
       if (message.type === 'releaseImages' && kind === 'page') {
         const key = ownerKey(sender, message.owner);
         if (message.keepUrls !== undefined && (!Array.isArray(message.keepUrls) || message.keepUrls.length > 32 || message.keepUrls.some(url => typeof url !== 'string'))) throw new Error('图片列表无效');

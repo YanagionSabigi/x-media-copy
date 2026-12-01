@@ -102,6 +102,34 @@ test("reads a translation container without lang attributes and skips its attrib
   dom.window.close();
 });
 
+test('a definitive translation can finish before heuristic settling', async () => {
+  const { dom, article, document } = fixture('<div data-testid="tweetText">Source</div><button id="toggle">Show translation</button>');
+  let expired;
+  try {
+    document.querySelector('#toggle').onclick = () => setTimeout(() => {
+      article.insertAdjacentHTML('beforeend', '<div data-testid="tweetText">译文</div>');
+    }, 10);
+    const result = await Promise.race([
+      extractor.captureTexts(article, { timeoutMs: 1600, settleMs: 900 }),
+      new Promise((_, reject) => { expired = setTimeout(() => reject(new Error('Explicit translation waited for settling')), 550); })
+    ]);
+    assert.deepEqual(result, { original: 'Source', translation: '译文' });
+  } finally { clearTimeout(expired); dom.window.close(); }
+});
+
+test('an explicit translation can finish filling the same node before it is copied', async () => {
+  const { dom, article, document } = fixture('<div data-testid="tweetText">Source</div><button id="toggle">Show translation</button>');
+  let update;
+  try {
+    document.querySelector('#toggle').onclick = () => {
+      article.insertAdjacentHTML('beforeend', '<div data-testid="translatedText">第一部分</div>');
+      update = setTimeout(() => { document.querySelector('[data-testid="translatedText"]').textContent += '和第二部分'; }, 100);
+    };
+    assert.deepEqual(await extractor.captureTexts(article, { timeoutMs: 1000, settleMs: 500 }),
+      { original: 'Source', translation: '第一部分和第二部分' });
+  } finally { clearTimeout(update); dom.window.close(); }
+});
+
 test("translation timeout fails visibly rather than silently copying source only", async () => {
   const { dom, article } = fixture('<div data-testid="tweetText">Original</div><span>显示翻译</span>');
   await assert.rejects(extractor.captureTexts(article, { timeoutMs: 120, settleMs: 0 }), /译文尚未生成/);

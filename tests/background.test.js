@@ -19,6 +19,56 @@ function setup(options = {}) {
 const page = { id: 'extension', tab: { id: 7 }, url: 'https://x.com/home' };
 const popup = { id: 'extension', url: 'chrome-extension://extension/popup.html' };
 
+test('two thirteen-MiB originals fit one bounded response without being fetched again', async () => {
+  const requests = [];
+  const urls = ['ONE', 'TWO'].map(originalUrl);
+  const { service } = setup({ fetch: async url => { requests.push(url); return imageResponse(13 * 1024 ** 2); } });
+  const images = await service.handle({ type: 'prepareImages', pair: true, urls }, page);
+  assert.deepEqual(requests, urls);
+  assert.deepEqual(images.map(image => image.size), [13 * 1024 ** 2, 13 * 1024 ** 2]);
+  await assert.rejects(service.handle({ type: 'prepareImages', pair: true, urls: [...urls, originalUrl('THREE')] }, page), /列表无效/);
+});
+
+test('staging supplied originals downloads their exact bytes without revisiting the CDN', async () => {
+  let requests = 0;
+  const { service, api, calls } = setup({ fetch: async () => { requests++; throw new Error('unexpected network request'); } });
+  api.downloads.search = async ({ id }) => [{ state: 'complete', exists: true, filename: `C:/Downloads/X/clipboard/${id}.jpg` }];
+  const urls = ['BIG1', 'BIG2', 'BIG3', 'BIG4'].map(originalUrl);
+  const { batchId } = await service.handle({ type: 'stageClipboardImages', phase: 'begin', urls }, page);
+  const dataUrls = urls.map((_, i) => 'data:image/jpeg;base64,' + Buffer.alloc(5 * 1024 ** 2, i).toString('base64'));
+  await assert.rejects(service.handle({ type: 'stageClipboardImages', phase: 'append', batchId, index: 0, dataUrl: dataUrls[0] }, { ...page, tab: { id: 8 } }), /原图副本来源无效/);
+  for (const [index, dataUrl] of dataUrls.entries()) {
+    await service.handle({ type: 'stageClipboardImages', phase: 'append', batchId, index, dataUrl }, page);
+  }
+  const result = await service.handle({ type: 'stageClipboardImages', phase: 'finish', batchId }, page);
+  assert.equal(requests, 0);
+  assert.deepEqual(calls.map(call => call.url), dataUrls);
+  assert.deepEqual(result.fileUrls, urls.map((_, index) => `file:///C:/Downloads/X/clipboard/${index + 1}.jpg`));
+});
+
+test('GIF clipboard files are restricted to the requesting tab and omit removed files', async () => {
+  const gifJob = (id, tabId, downloadId) => ({ id, tabId, format: 'gif', status: 'complete', downloadId, index: downloadId });
+  const { service, api } = setup({ initialStorage: { jobs: [
+    gifJob('valid', 7, 1), gifJob('removed', 7, 2), gifJob('other-tab', 8, 3)
+  ] } });
+  api.downloads.search = async ({ id }) => [{ id, exists: id !== 2, state: 'complete', filename: `C:/Downloads/X/${id}.gif` }];
+  const files = await service.handle({ type: 'getGifClipboardFiles', ids: ['valid', 'removed', 'other-tab'] }, page);
+  assert.deepEqual(files, [{ id: 'valid', index: 1, fileUrl: 'file:///C:/Downloads/X/1.gif' }]);
+});
+
+test('restart cleans a uniquified staged filename only when Chrome attributes it to this extension', async () => {
+  const batch = { id: 'upload', createdAt: 1, uploading: true, files: [
+    { id: 1, leaf: '123_1.jpg' }, { id: 2, leaf: '123_2.jpg' }
+  ] };
+  const { service, api } = setup({ initialStorage: { clipboardImageBatches: [batch] } });
+  const removed = [];
+  api.downloads.search = async ({ id }) => [{ id, byExtensionId: id === 1 ? 'extension' : 'other',
+    state: 'complete', filename: `C:/Downloads/X/clipboard/123_${id} (1).jpg` }];
+  api.downloads.removeFile = async id => { removed.push(id); };
+  await service.handle({ type: 'getJobs' }, page);
+  assert.deepEqual(removed, [1]);
+});
+
 const stagedPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==';
 test('stages the exact merged PNG and waits for its completed local file before returning an encoded URL', async () => {
   const {service,api,calls}=setup({setTimeout:fn=>setTimeout(fn,0)});
@@ -29,6 +79,40 @@ test('stages the exact merged PNG and waits for its completed local file before 
   assert.match(calls[0].filename,/^X\/clipboard\/123_[\w-]+\.png$/);
   assert.equal(calls[0].saveAs,false);assert.equal(searches,2);
   assert.equal(result.fileUrl,'file:///C:/Downloads/%E4%B8%AD%E6%96%87%20%23100%25/merged.png');
+});
+
+test('merged staging waits for the browser completion event without polling', async () => {
+  const { service, api, change } = setup();
+  let searches = 0, completed = false;
+  api.downloads.search = async () => {
+    searches++;
+    return [completed ? { state: 'complete', filename: 'C:/Downloads/X/clipboard/finished.png' } : { state: 'in_progress' }];
+  };
+  const pending = service.handle({ type: 'stageMergedImage', postId: '123', dataUrl: stagedPng }, page);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  try {
+    assert.equal(searches, 1);
+  } finally {
+    completed = true;
+    change({ id: 1, state: { current: 'complete' } });
+    assert.equal((await pending).fileUrl, 'file:///C:/Downloads/X/clipboard/finished.png');
+  }
+});
+
+test('Shift passes ordered original URLs to the extension worker and downloads its Blob', async () => {
+  const received = [];
+  const { service, api, calls } = setup({ convert: message => {
+    received.push(message);
+    return { ok: true, url: 'blob:chrome-extension://extension/merged', size: 128, width: 10, height: 20 };
+  } });
+  api.downloads.search = async () => [{ state: 'complete', filename: 'C:/Downloads/X/clipboard/finished.png' }];
+  const urls = Array.from({ length: 20 }, (_, index) => originalUrl('MERGE' + index));
+  const merged = await service.handle({ type: 'mergeAndStageImage', postId: '123', urls }, page);
+  assert.deepEqual(received[0].urls, urls);
+  assert.equal(received[0].type, 'mergePng');
+  assert.equal(calls[0].url, 'blob:chrome-extension://extension/merged');
+  assert.equal(merged.fileUrl, 'file:///C:/Downloads/X/clipboard/finished.png');
+  assert.equal(received[1].type, 'releaseBlob');
 });
 
 test('merged staging rejects non-PNG, oversized data, invalid identity and non-page senders before downloading', async () => {

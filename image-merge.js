@@ -155,13 +155,12 @@
     check();
     return optimized.size < blob.size ? optimized : blob;
   }
-  async function mergeImages(images, check = () => {}) {
+  async function mergePng(originals, check = () => {}) {
     check();
-    if (images.length < 2) return images;
-    if (images.length > MAX_TILES) throw new Error(`一次最多合并 ${MAX_TILES} 张静态图片`);
+    if (originals.length < 2 || originals.length > MAX_TILES) throw new Error(`一次可合并 2 至 ${MAX_TILES} 张静态图片`);
     const tiles = [];
-    for (const image of images) {
-      const bitmap = await createImageBitmap(await (await fetch(image.dataUrl)).blob());
+    for (const original of originals) {
+      const bitmap = await createImageBitmap(original);
       try {
         check();
         if (!validSize(bitmap.width, bitmap.height)) throw new Error('原图尺寸超过合图处理上限');
@@ -174,22 +173,33 @@
     try {
       if (!ctx) throw new Error('浏览器无法创建合图画布');
       // Decode and draw one original at a time, then release it immediately.
-      for (let i = 0; i < images.length; i++) {
+      for (let i = 0; i < originals.length; i++) {
         check();
-        const bitmap = await createImageBitmap(await (await fetch(images[i].dataUrl)).blob());
+        const bitmap = await createImageBitmap(originals[i]);
         try { check(); ctx.drawImage(bitmap, layout.placements[i].x, layout.placements[i].y); }
         finally { bitmap.close(); }
       }
       let blob = await canvas.convertToBlob({ type: 'image/png' });
       check();
+      if (blob.size >= MAX_BYTES - 4 * 1024 ** 2 && blob.size <= MAX_BYTES + 4 * 1024 ** 2) blob = await optimizePng(blob, check);
       if (blob.size > MAX_BYTES) throw new Error('合成 PNG 超过 36 MiB，请用普通点击分别复制');
-      blob = await optimizePng(blob, check);
-      const encoded = await dataUrl(blob);
-      check();
-      return [{ dataUrl: encoded, width: layout.width, height: layout.height }];
+      return { blob, width: layout.width, height: layout.height };
     } finally { canvas.width = canvas.height = 1; }
   }
-  const api = { chooseLayout, mergeImages, optimizePng };
+  async function mergeImages(images, check = () => {}) {
+    check();
+    if (images.length < 2) return images;
+    const originals = [];
+    for (const image of images) {
+      check();
+      originals.push(await (await fetch(image.dataUrl)).blob());
+    }
+    const { blob, width, height } = await mergePng(originals, check);
+    const encoded = await dataUrl(blob);
+    check();
+    return [{ dataUrl: encoded, width, height }];
+  }
+  const api = { chooseLayout, mergeImages, mergePng, optimizePng };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.XCopyImageMerge = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

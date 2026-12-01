@@ -13,6 +13,25 @@ async function connect(url){
   return {socket,call:(method,params={})=>new Promise((resolve,reject)=>{jobs.set(++id,{resolve,reject});socket.send(JSON.stringify({id,method,params}))})};
 }
 async function evaluate(session,expression){const result=await session.call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,userGesture:true});if(result.exceptionDetails)throw new Error(JSON.stringify(result.exceptionDetails));return result.result.value}
+async function pixelSignature(session, bytes) {
+  return evaluate(session, `(async()=>{
+    const source=await fetch(${JSON.stringify('data:image/png;base64,'+bytes.toString('base64'))});
+    const bitmap=await createImageBitmap(await source.blob());
+    try {
+      const {width,height}=bitmap,canvas=new OffscreenCanvas(width,Math.min(height,128));
+      const ctx=canvas.getContext('2d',{willReadFrequently:true}), stripes=[];
+      for(let row=0;row<height;row+=canvas.height){
+        const rows=Math.min(canvas.height,height-row);
+        ctx.clearRect(0,0,width,canvas.height);
+        ctx.drawImage(bitmap,0,row,width,rows,0,0,width,rows);
+        const data=ctx.getImageData(0,0,width,rows).data;
+        const digest=await crypto.subtle.digest('SHA-256',data);
+        stripes.push(Array.from(new Uint8Array(digest)).join(','));
+      }
+      return {width,height,stripes};
+    }finally{bitmap.close();}
+  })()`);
+}
 (async()=>{
   const profile=await fs.mkdtemp(path.join(os.tmpdir(),'xcopy-merged-file-'));
   const directory=await fs.mkdtemp(path.join(os.tmpdir(),'xcopy-merged-files-'));
@@ -28,11 +47,15 @@ async function evaluate(session,expression){const result=await session.call('Run
   await control.call('Target.createTarget',{url:`chrome-extension://${extensionId}/popup.html`});
   const workerTarget=await waitFor(async()=>(await control.call('Target.getTargets')).targetInfos.find(t=>t.type==='service_worker'&&t.url===`chrome-extension://${extensionId}/background.js`));
   const worker=await connect(`ws://${new URL(debug).host}/devtools/page/${workerTarget.targetId}`);
+  await waitFor(()=>evaluate(worker,"typeof chrome!=='undefined' && !!chrome.offscreen"));
+  await evaluate(worker,"chrome.offscreen.createDocument({url:'offscreen.html',reasons:['WORKERS','BLOBS'],justification:'Fixture-based verification of merged PNG files'})");
+  const offTarget=await waitFor(async()=>(await control.call('Target.getTargets')).targetInfos.find(t=>t.url===`chrome-extension://${extensionId}/offscreen.html`));
+  const offscreen=await connect(`ws://${new URL(debug).host}/devtools/page/${offTarget.targetId}`);
   const {targetId}=await control.call('Target.createTarget',{url:'about:blank'});
   const page=await connect(`ws://${new URL(debug).host}/devtools/page/${targetId}`);
   const jpeg=await Promise.all([1,2,3,4].map(n=>fs.readFile(path.join(sample,n+'.jpg'))));
   const html='<!doctype html><meta charset="utf-8"><article><div data-testid="tweetText">Original</div><div data-testid="tweetText">译文</div>'+[1,2,3,4].map(n=>`<img src="https://pbs.twimg.com/media/FIX${n}.jpg">`).join('')+'<a href="https://x.com/qa/status/2119234009901543927"><time>now</time></a><div role="group"><button data-testid="reply">Reply</button><button data-testid="like" onclick="this.dataset.testid=\'unlike\'">Like</button><button data-testid="share">Share</button></div></article>';
-  for(const session of [worker,page]){
+  for(const session of [worker,offscreen,page]){
     session.socket.addEventListener('message',async event=>{
       const message=JSON.parse(event.data);if(message.method!=='Fetch.requestPaused')return;
       const {requestId,request}=message.params,u=new URL(request.url);
@@ -48,6 +71,7 @@ async function evaluate(session,expression){const result=await session.call('Run
   await control.call('Target.activateTarget',{targetId});
   await page.call('Emulation.setFocusEmulationEnabled',{enabled:true});
   await waitFor(()=>evaluate(page,'!!document.querySelector(".x-copy-post-button")'));
+  const expectedPixels=await pixelSignature(page,await fs.readFile(path.join(sample,'merged.png')));
   const reports=[], generated=[];let previousDownloadId=null;
   for(const originalOnly of [false,true,false,true]){
     await evaluate(page,`document.querySelector('.x-copy-post-button').dispatchEvent(new MouseEvent('click',{shiftKey:true,altKey:${originalOnly},bubbles:true}))`);
@@ -64,9 +88,10 @@ async function evaluate(session,expression){const result=await session.call('Run
     if(clipboard.text!==expectedText)throw new Error('Text or source lost');
     generated.push(fileURLToPath(clipboard.src));
     const bytes=await fs.readFile(generated.at(-1));
-    if(!bytes.equals(await fs.readFile(path.join(sample,'merged.png'))))throw new Error('Merged PNG bytes changed');
+    const pixels=await pixelSignature(page,bytes);
+    if(JSON.stringify(pixels)!==JSON.stringify(expectedPixels))throw new Error('Merged PNG pixels changed');
     const {src,...safe}=clipboard;
-    reports.push({...safe,originalOnly,fileBytes:bytes.length,exactPngBytes:true});
+    reports.push({...safe,originalOnly,fileBytes:bytes.length,width:pixels.width,height:pixels.height,exactPixels:true});
   }
   let remaining;
   await waitFor(async()=>{remaining=await Promise.all(generated.map(filename=>fs.stat(filename).then(()=>true).catch(()=>false)));return generated.filter((filename,index)=>remaining[index]).filter((filename,index,all)=>all.indexOf(filename)===index).length<=3});

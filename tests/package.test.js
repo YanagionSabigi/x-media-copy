@@ -24,6 +24,6 @@ test('offline converter assets, licenses and narrow permissions are present', ()
   assert.equal(manifest.version, require('../package.json').version);
   assert.deepEqual(manifest.host_permissions, ['https://pbs.twimg.com/*', 'https://video.twimg.com/*']);
   assert.equal(manifest.permissions.includes('nativeMessaging'), false);
-  for (const file of ['offscreen.html', 'offscreen.js', 'vendor/core/ffmpeg-core.wasm', 'vendor/ffmpeg/worker.js', 'vendor/licenses/FFMPEG-WASM-MIT.txt', 'vendor/licenses/GPL-2.0.txt']) assert.ok(fs.statSync(path.join(root, file)).size > 100);
+  for (const file of ['offscreen.html', 'offscreen.js', 'merge-worker.js', 'vendor/core/ffmpeg-core.wasm', 'vendor/ffmpeg/worker.js', 'vendor/licenses/FFMPEG-WASM-MIT.txt', 'vendor/licenses/GPL-2.0.txt']) assert.ok(fs.statSync(path.join(root, file)).size > 100);
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'vendor/ffmpeg/const.js'), 'utf8'), /https?:\/\//);
 });

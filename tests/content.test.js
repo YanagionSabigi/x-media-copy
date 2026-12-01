@@ -10,6 +10,7 @@ const link = id => `<a href="https://x.com/a/status/${id}?s=20"><time>now</time>
 function fixture(html, options = {}) {
   const dom = new JSDOM(html, { url: "https://x.com", runScripts: "outside-only" });
   const writes = [], likes = [], ports = [], observations = [];
+  let runtimeListener;
   const timers = new Map(); let clock = 0, timerId = 0;
   if (options.clock) {
     dom.window.setTimeout = (callback, delay = 0) => { const id = ++timerId; timers.set(id, { callback, at: clock + delay }); return id; };
@@ -32,15 +33,18 @@ function fixture(html, options = {}) {
       else button.dataset.testid = button.dataset.testid === 'like' ? 'unlike' : 'like';
     });
   }
-  Object.assign(dom.window, { XCopyCore: core, XCopyExtractor: extractor, XCopyMedia: options.media ? require('../media.js') : undefined,
-    XCopyImageMerge: { mergeImages: options.mergeImages || (async images => images) },
-    chrome: { runtime: { id: 'test-extension', getManifest: () => { if (options.invalidated?.()) throw new Error('Extension context invalidated.'); return {}; }, connect: ({ name }) => { const listeners = []; const port = { name, disconnected: false, onDisconnect: { addListener(fn) { listeners.push(fn); } }, disconnect() { port.disconnected = true; listeners.forEach(fn => fn()); } }; ports.push(port); return port; }, sendMessage: async request => ({ ok: true, data: request.type==='stageMergedImage' ? (options.stageMergedImage ? await options.stageMergedImage(request) : {fileUrl:'file:///C:/Downloads/X/clipboard/1.png'}) : await options.message?.(request) }), onMessage: { addListener() {}, removeListener() {} } } },
+  const fixtureExtractor = options.translationTimeout === undefined ? extractor : {
+    ...extractor, captureTexts: (article, settings) => extractor.captureTexts(article, { ...settings, timeoutMs: options.translationTimeout })
+  };
+  Object.assign(dom.window, { XCopyCore: core, XCopyExtractor: fixtureExtractor, XCopyMedia: options.media ? require('../media.js') : undefined,
+    chrome: { runtime: { id: 'test-extension', getManifest: () => { if (options.invalidated?.()) throw new Error('Extension context invalidated.'); return {}; }, connect: ({ name }) => { const listeners = []; const port = { name, disconnected: false, onDisconnect: { addListener(fn) { listeners.push(fn); } }, disconnect() { port.disconnected = true; listeners.forEach(fn => fn()); } }; ports.push(port); return port; }, sendMessage: async request => ({ ok: true, data: request.type === 'mergeAndStageImage' && options.stageMergedImage ? await options.stageMergedImage(request) : await options.message?.(request) }), onMessage: { addListener(listener) { runtimeListener = listener; }, removeListener() {} } } },
     XCopyClipboard: { inspectImages: options.inspectImages, writeText: async data => { await options.beforeWrite?.(data); writes.push(core.buildClipboardPayload(data)); }, writeImage: async data => { await options.beforeWrite?.(data); writes.push({ image: data }); } } });
   dom.window.eval(fs.readFileSync(path.join(__dirname, "../content.js"), "utf8"));
   return { dom, document: dom.window.document, writes, likes, ports,
     async advance(ms) { const target = clock + ms; let next; while ((next = [...timers].filter(([, timer]) => timer.at <= target).sort((a, b) => a[1].at - b[1].at)[0])) { timers.delete(next[0]); clock = next[1].at; next[1].callback(); await tick(0); } clock = target; },
     intersect(article, visible = true) { observations.at(-1)?.callback([{ target: article, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 }]); },
-    visibility(value) { hidden = value; dom.window.document.dispatchEvent(new dom.window.Event('visibilitychange')); } };
+    visibility(value) { hidden = value; dom.window.document.dispatchEvent(new dom.window.Event('visibilitychange')); },
+    jobUpdate(job) { runtimeListener({ type: 'xCopyJobUpdate', job }); } };
 }
 const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
 const photoPost = (id, extra = '') => `<article><img src="https://pbs.twimg.com/media/P${id}.jpg">${extra}${link(id)}${bar}</article>`;
@@ -84,30 +88,87 @@ test('GIF button copies text, likes the post and downloads one slim GIF', async 
   } finally { setup.dom.window.close(); }
 });
 
-test('GIF clipboard upgrades to the local GIF file after conversion completes', async () => {
+test('GIF completion preserves a newer clipboard copy until the user clicks the ready button', async () => {
   const calls = [];
   const gifJob = { id: 'gif-1', status: 'queued', index: 0, extension: 'gif' };
-  const setup = fixture(`<article><div data-testid="tweetText">Original #art</div><div data-testid="tweetText">译文 #艺术</div><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
+  const setup = fixture(`<article><div data-testid="tweetText">Original #art</div><div data-testid="tweetText">译文 #艺术</div><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article><article><div data-testid="tweetText">New clipboard text</div>${link(2)}${bar}</article>`, {
     media: true,
     message: request => {
       calls.push(request);
       if (request.type === 'downloadMedia') return [gifJob];
-      if (request.type === 'getJobs') return [{ ...gifJob, status: 'complete', fileUrl: 'file:///C:/Downloads/X/1.gif' }];
+      if (request.type === 'getJobs') return [gifJob];
+      if (request.type === 'getGifClipboardFiles') return [{ ...gifJob, fileUrl: 'file:///C:/Downloads/X/1.gif' }];
       return true;
     }
   });
   try {
     setup.document.querySelector('.x-copy-gif-button').click();
-    await tick(700);
+    await tick(40);
+    setup.document.querySelectorAll('.x-copy-post-button')[1].click();
+    await tick(30);
+    setup.visibility(true); setup.visibility(false);
+    setup.jobUpdate({ ...gifJob, status: 'complete', fileUrl: 'file:///C:/Downloads/X/1.gif' });
+    await tick(30);
     assert.equal(setup.writes.length, 2);
-    assert.doesNotMatch(setup.writes[0].html, /<img/);
-    assert.match(setup.writes[1].html, /<img[^>]+file:\/\/\/C:\/Downloads\/X\/1\.gif/);
-    assert.equal(setup.writes[1].plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
-    assert.match(setup.document.querySelector('.x-copy-toast').textContent, /GIF 已就绪/);
+    assert.match(setup.writes[1].plain, /New clipboard text/);
+    const ready = setup.document.querySelector('.x-copy-gif-ready');
+    assert.equal(ready?.textContent, '复制图文与 GIF');
+    ready.click(); await tick(30);
+    assert.equal(setup.writes.length, 3);
+    assert.match(setup.writes[2].html, /<img[^>]+file:\/\/\/C:\/Downloads\/X\/1\.gif/);
+    assert.equal(setup.writes[2].plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
   } finally { setup.dom.window.close(); }
 });
 
-test('a post with nineteen GIFs upgrades the clipboard with every local file in order', async () => {
+test('starting GIF work on a second post keeps the first post ready to copy', async () => {
+  const article = id => `<article><video src="https://video.twimg.com/ext_tw_video/${id}/a.mp4"></video>${link(id)}${bar}</article>`;
+  const jobs = ['1', '2'].map(id => ({ id, status: 'complete', fileUrl: `file:///C:/Downloads/X/${id}.gif` }));
+  const setup = fixture(article(1) + article(2), {
+    media: true, message: request => {
+      if (request.type === 'downloadMedia') return jobs.filter(job => job.id === request.postId);
+      if (request.type === 'getJobs') return jobs;
+      return true;
+    }
+  });
+  try {
+    const [first, second] = setup.document.querySelectorAll('.x-copy-gif-button');
+    first.click(); await tick(40);
+    assert.equal(setup.document.querySelectorAll('.x-copy-gif-ready').length, 1);
+    second.click(); await tick(40);
+    assert.equal(setup.document.querySelectorAll('.x-copy-gif-ready').length, 2);
+    assert.equal(setup.writes.length, 2);
+  } finally { setup.dom.window.close(); }
+});
+
+test('a retry from the toolbar can make a failed GIF ready without copying it', async () => {
+  const job = { id: 'retry', status: 'failed', error: 'conversion failed' };
+  const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
+    media: true, message: () => [job]
+  });
+  try {
+    setup.document.querySelector('.x-copy-gif-button').click(); await tick(40);
+    assert.equal(setup.document.querySelector('.x-copy-gif-ready'), null);
+    setup.jobUpdate({ ...job, generation: 1, format: 'gif', status: 'queued' });
+    setup.jobUpdate({ ...job, generation: 1, format: 'gif', status: 'complete', fileUrl: 'file:///C:/Downloads/X/retry.gif' });
+    assert.ok(setup.document.querySelector('.x-copy-gif-ready'));
+    assert.equal(setup.writes.length, 1);
+  } finally { setup.dom.window.close(); }
+});
+
+test('a missing downloaded GIF reports the missing file without touching text on the clipboard', async () => {
+  const job = { id: 'lost', status: 'complete', fileUrl: 'file:///C:/Downloads/X/lost.gif' };
+  const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
+    media: true, message: request => request.type === 'getGifClipboardFiles' ? [] : [job]
+  });
+  try {
+    setup.document.querySelector('.x-copy-gif-button').click(); await tick(40);
+    setup.document.querySelector('.x-copy-gif-ready').click(); await tick(30);
+    assert.equal(setup.writes.length, 1);
+    assert.match(setup.document.querySelector('.x-copy-toast-error').textContent, /没有可复制的 GIF/);
+  } finally { setup.dom.window.close(); }
+});
+
+test('a post with nineteen GIFs copies every local file in order when asked', async () => {
   const videos = Array.from({ length: 19 }, (unused, index) =>
     `<video src="https://video.twimg.com/ext_tw_video/${index + 1}/a.mp4"></video>`).join('');
   const jobs = Array.from({ length: 19 }, (unused, index) => ({ id: `gif-${index}`, status: 'queued', index, extension: 'gif' }));
@@ -115,13 +176,15 @@ test('a post with nineteen GIFs upgrades the clipboard with every local file in 
     media: true,
     message: request => {
       if (request.type === 'downloadMedia') return jobs;
-      if (request.type === 'getJobs') return jobs.map(job => ({ ...job, status: 'complete', fileUrl: `file:///C:/Downloads/X/${job.index + 1}.gif` }));
+      if (request.type === 'getJobs' || request.type === 'getGifClipboardFiles') return jobs.map(job => ({ ...job, status: 'complete', fileUrl: `file:///C:/Downloads/X/${job.index + 1}.gif` }));
       return true;
     }
   });
   try {
     setup.document.querySelector('.x-copy-gif-button').click();
-    await tick(700);
+    await tick(60);
+    assert.equal(setup.writes.length, 1);
+    setup.document.querySelector('.x-copy-gif-ready').click(); await tick(30);
     assert.equal(setup.writes.length, 2);
     assert.equal((setup.writes[1].html.match(/<img/g) || []).length, 19);
     assert.match(setup.writes[1].html, /src="file:\/\/\/C:\/Downloads\/X\/1\.gif"/);
@@ -138,7 +201,7 @@ test('GIF mode also stages static photos and keeps media order with numbering', 
     message: request => {
       calls.push(request);
       if (request.type === 'downloadMedia') return [gifJob];
-      if (request.type === 'getJobs') return [{ ...gifJob, status: 'complete', fileUrl: 'file:///C:/Downloads/X/1_2.gif' }];
+      if (request.type === 'getJobs' || request.type === 'getGifClipboardFiles') return [{ ...gifJob, status: 'complete', fileUrl: 'file:///C:/Downloads/X/1_2.gif' }];
       if (request.type === 'stageClipboardImages') {
         assert.deepEqual(request.mediaIndexes, [0]);
         return { batchId: 'photo-batch', fileUrls: ['file:///C:/Downloads/X/clipboard/1_1.jpg'] };
@@ -148,7 +211,9 @@ test('GIF mode also stages static photos and keeps media order with numbering', 
   });
   try {
     setup.document.querySelector('.x-copy-gif-button').click();
-    await tick(700);
+    await tick(60);
+    assert.equal(setup.writes.length, 1);
+    setup.document.querySelector('.x-copy-gif-ready').click(); await tick(30);
     assert.equal(setup.writes.length, 2);
     const html = setup.writes[1].html;
     assert.equal((html.match(/<img/g) || []).length, 2);
@@ -688,7 +753,7 @@ test("waits for delayed liked state without sending duplicate likes", async () =
   try {
     const copy = document.querySelector('.x-copy-post-button');
     copy.click(); await tick(0);
-    assert.equal(copy.disabled, true);
+    assert.equal(copy.disabled, false);
     copy.click();
     await tick(140);
     assert.equal(likes.length, 1);
@@ -737,15 +802,15 @@ test('a twenty-photo post copies every original instead of stopping at sixteen',
   try {
     setup.document.querySelector('.x-copy-post-button').click();
     await tick(30);
-    const read = calls.find(call => call.type === 'prepareImages');
-    assert.equal(read.urls.length, 20);
+    const reads = calls.filter(call => call.type === 'prepareImages');
+    assert.equal(reads.flatMap(call => call.urls).length, 20);
     assert.equal(setup.writes.length, 1);
     assert.equal((setup.writes[0].html.match(/<img /g) || []).length, 20);
     assert.equal(setup.likes.length, 1);
   } finally { setup.dom.window.close(); }
 });
 
-test('a twenty-photo post above the 24 MiB batch cap is read in two ordered batches', async () => {
+test('a twenty-photo post reads each original once in ordered pairs', async () => {
   const reads = [];
   const photos = Array.from({ length: 20 }, (unused, index) =>
     `<img src="https://pbs.twimg.com/media/BIG${index}.jpg">`).join('');
@@ -753,15 +818,15 @@ test('a twenty-photo post above the 24 MiB batch cap is read in two ordered batc
     media: true,
     message: request => {
       if (request.type !== 'prepareImages') return request.urls ? imageResult(request) : true;
-      reads.push(request.urls.length);
-      if (request.urls.length > 10) throw new Error('原图合计超过 24 MiB，无法安全写入剪贴板');
+      assert.ok(request.pair && request.urls.length === 2);
+      reads.push(...request.urls);
       return imageResult(request);
     }
   });
   try {
     setup.document.querySelector('.x-copy-post-button').click();
     await tick(30);
-    assert.deepEqual(reads, [20, 10, 10]);
+    assert.deepEqual(reads, Array.from({ length: 20 }, (_, index) => `https://pbs.twimg.com/media/BIG${index}?format=jpg&name=orig`));
     assert.equal(setup.writes.length, 1);
     assert.equal((setup.writes[0].html.match(/<img /g) || []).length, 20);
     assert.equal(setup.likes.length, 1);
@@ -773,14 +838,13 @@ test('Shift copies text and translation with only the merged photo, then likes',
   const setup = fixture(photoPost(1, '<img src="https://pbs.twimg.com/media/SECOND.jpg"><div data-testid="tweetText">Source</div><div data-testid="tweetText">译文</div>'), {
     media: true,
     beforeWrite: data => {
-      assert.equal(data.mergedImage?.dataUrl, 'data:image/png;base64,TUVSR0VE');
-      assert.equal(data.mergedImage, data.images[0]);
-      assert.equal(data.mergedImageFileUrl,'file:///C:/Downloads/X/clipboard/1.png');
+      assert.equal(data.images[0].fileUrl, 'file:///C:/Downloads/X/clipboard/1.png');
+      assert.equal(data.images.length, 1);
     },
-    mergeImages: async images => {
-      assert.equal(images.length, 2);
+    stageMergedImage: async request => {
+      assert.equal(request.urls.length, 2);
       assert.equal(setup.likes.length, 0);
-      return [{ dataUrl: 'data:image/png;base64,TUVSR0VE', width: 2736, height: 2048 }];
+      return { downloadId: 1, fileUrl: 'file:///C:/Downloads/X/clipboard/1.png' };
     },
     message: request => { requests.push(request); return request.urls ? imageResult(request) : true; }
   });
@@ -796,9 +860,51 @@ test('Shift copies text and translation with only the merged photo, then likes',
   } finally { setup.dom.window.close(); }
 });
 
+test('Shift does not read all Base64 originals into the page before merging', async () => {
+  const requests = [];
+  const { dom, document, writes } = fixture(photoPost(1, '<img src="https://pbs.twimg.com/media/SECOND.jpg">'), {
+    media: true,
+    message: request => {
+      requests.push(request);
+      if (request.type === 'mergeAndStageImage') return { downloadId: 1, fileUrl: 'file:///C:/Downloads/X/clipboard/1.png' };
+      return request.urls ? imageResult(request) : true;
+    }
+  });
+  try {
+    document.querySelector('.x-copy-post-button').dispatchEvent(new dom.window.MouseEvent('click', { shiftKey: true }));
+    await tick(25);
+    assert.equal(requests.some(request => request.type === 'prepareImages'), false);
+    assert.equal(requests.find(request => request.type === 'mergeAndStageImage')?.urls.length, 2);
+    assert.equal(writes.length, 1);
+  } finally { dom.window.close(); }
+});
+
+test('failed merged confirmation reports clipboard success and keeps the saved file', async () => {
+  const requests = [];
+  const { dom, document, writes, likes } = fixture(photoPost(1, '<img src="https://pbs.twimg.com/media/SECOND.jpg">'), {
+    media: true,
+    stageMergedImage: async () => ({ fileUrl: 'file:///C:/Downloads/X/clipboard/1.png', downloadId: 1 }),
+    message: request => {
+      requests.push(request.type);
+      if (request.type === 'confirmMergedCopy') throw new Error('confirmation failed');
+      return request.urls ? imageResult(request) : true;
+    }
+  });
+  try {
+    const button = document.querySelector('.x-copy-post-button');
+    button.dispatchEvent(new dom.window.MouseEvent('click', { shiftKey: true }));
+    await tick(20);
+    assert.equal(writes.length, 1);
+    assert.equal(button.disabled, false);
+    assert.equal(likes.length, 1);
+    assert.equal(requests.includes('releaseMergedCopy'), false);
+    assert.match(document.querySelector('.x-copy-toast')?.textContent || '', /已复制.*未能确认/);
+  } finally { dom.window.close(); }
+});
+
 test('merged local staging failure leaves clipboard and likes untouched',async()=>{
   const setup=fixture(photoPost(1,'<img src="https://pbs.twimg.com/media/SECOND.jpg">'),{
-    media:true,mergeImages:async()=>[{dataUrl:'data:image/png;base64,TUVSR0VE'}],
+    media:true,
     stageMergedImage:async()=>{throw new Error('合图保存失败')},message:request=>request.urls?imageResult(request):true
   });
   try{
@@ -810,7 +916,7 @@ test('merged local staging failure leaves clipboard and likes untouched',async()
 
 test('Shift merge failure leaves clipboard and like untouched and button can be retried', async () => {
   const setup = fixture(photoPost(1, '<img src="https://pbs.twimg.com/media/SECOND.jpg">'), {
-    media: true, mergeImages: async () => { throw new Error('图片无法排成矩形'); },
+    media: true, stageMergedImage: async () => { throw new Error('图片无法排成矩形'); },
     message: request => request.urls ? imageResult(request) : true
   });
   try {
@@ -824,7 +930,7 @@ test('Shift merge failure leaves clipboard and like untouched and button can be 
 
 test('Alt+Shift merges while omitting translation; ordinary keeps photos and Alt copies text only', async () => {
   const setup = fixture(photoPost(1, '<img src="https://pbs.twimg.com/media/SECOND.jpg"><div data-testid="tweetText">Source</div><div data-testid="tweetText">译文</div>'), {
-    media: true, mergeImages: async () => [{ dataUrl: 'data:image/png;base64,TUVSR0VE' }],
+    media: true, stageMergedImage: async () => ({ downloadId: 1, fileUrl: 'file:///C:/Downloads/X/clipboard/1.png' }),
     message: request => request.urls ? imageResult(request) : true
   });
   try {
@@ -900,12 +1006,17 @@ test('hover preloads original photos once without copying or liking and click re
   } finally { dom.window.close(); }
 });
 
-test('clipboard success is reported immediately while liked-state confirmation is pending', async () => {
-  const { dom, document, writes } = fixture(`<article>${link(1)}${bar}</article>`, { likeHandler: () => {} });
+test('clipboard success releases the page lock while liked-state confirmation is pending', async () => {
+  const { dom, document, writes } = fixture(`<article>${link(1)}${bar}</article><article>${link(2)}${bar}</article>`, { likeHandler: () => {} });
   try {
-    document.querySelector('.x-copy-post-button').click(); await tick(10);
+    const [first, second] = document.querySelectorAll('.x-copy-post-button');
+    first.click(); await tick(10);
     assert.equal(writes.length, 1);
+    assert.equal(first.disabled, false);
     assert.match(document.querySelector('.x-copy-toast')?.textContent || '', /已复制.*可粘贴/);
+    second.click(); await tick(10);
+    assert.equal(writes.length, 2);
+    assert.match(writes[1].plain, /status\/2/);
   } finally { dom.window.close(); }
 });
 
@@ -961,6 +1072,21 @@ test('invalidation during original fetch does not open a dialog or trigger like'
     assert.equal(writes.length, 0); assert.equal(likes.length, 0);
     assert.equal(document.querySelector('[role="dialog"]'), null);
     assert.equal(document.querySelector('.x-copy-toast button')?.textContent, '刷新此页');
+  } finally { dom.window.close(); }
+});
+
+test('translation timeout offers an explicit copy of the original and source link', async () => {
+  const { dom, document, writes } = fixture(`<article><div data-testid="tweetText">Original</div><button id="translate">显示翻译</button>${link(1)}${bar}</article>`, { translationTimeout: 35 });
+  let translations = 0;
+  document.querySelector('#translate').onclick = () => translations++;
+  try {
+    document.querySelector('.x-copy-post-button').click(); await tick(160);
+    assert.equal(writes.length, 0);
+    const fallback = document.querySelector('.x-copy-toast button');
+    assert.equal(fallback?.textContent, '复制原文和出处');
+    fallback.click(); await tick(20);
+    assert.equal(writes[0].plain, 'Original\nhttps://x.com/a/status/1');
+    assert.equal(translations, 1);
   } finally { dom.window.close(); }
 });
 

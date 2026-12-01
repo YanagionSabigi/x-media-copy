@@ -92,8 +92,9 @@ test('oversized inline HTML stages originals and writes local file references in
   const sent = [];
   const chrome = { runtime: { sendMessage: async message => {
     sent.push(message);
-    if (message.type === 'stageClipboardImages') {
-      return { ok: true, data: { batchId: 'batch-20', fileUrls: message.urls.map((unused, index) => `file:///C:/Downloads/X/clipboard/batch-20_${index + 1}.jpg`) } };
+    if (message.phase === 'begin') return { ok: true, data: { batchId: 'batch-20' } };
+    if (message.phase === 'finish') {
+      return { ok: true, data: { batchId: 'batch-20', fileUrls: sent[0].urls.map((unused, index) => `file:///C:/Downloads/X/clipboard/batch-20_${index + 1}.jpg`) } };
     }
     return { ok: true, data: true };
   } } };
@@ -113,13 +114,35 @@ test('oversized inline HTML stages originals and writes local file references in
   assert.ok(sent.some(message => message.type === 'confirmClipboardImages' && message.batchId === 'batch-20'));
 });
 
+test('large clipboard writes send original bytes in bounded messages and build only local HTML', async () => {
+  const sent = [], payloadInputs = [];
+  const urls = Array.from({ length: 4 }, (_, i) => `https://pbs.twimg.com/media/RAW${i}?format=jpg&name=orig`);
+  const dataUrl = 'data:image/jpeg;base64,' + Buffer.alloc(5 * 1024 ** 2).toString('base64');
+  const images = urls.map(url => ({ url, dataUrl }));
+  class ClipboardItem { constructor(formats) { this.formats = formats; } }
+  const chrome = { runtime: { sendMessage: async message => {
+    sent.push(message);
+    if (message.phase === 'begin') return { ok: true, data: { batchId: 'reuse' } };
+    if (message.phase === 'finish') return { ok: true, data: { batchId: 'reuse', fileUrls: urls.map((_, i) => `file:///C:/Downloads/X/clipboard/${i}.jpg`) } };
+    return { ok: true, data: true };
+  } } };
+  const core = require('../core.js');
+  const XCopyCore = { ...core, buildClipboardPayload: data => { payloadInputs.push(data.images); return core.buildClipboardPayload(data); } };
+  const sandbox = vm.createContext({ Blob, ClipboardItem, chrome, XCopyCore, TextEncoder, navigator: { clipboard: { write: async () => {} } } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../clipboard.js'), 'utf8'), sandbox);
+  await sandbox.XCopyClipboard.writeText({ original: 'Text', postUrl: 'https://x.com/a/status/1', images });
+  assert.deepEqual(sent.filter(message => message.phase === 'append').map(message => message.dataUrl), images.map(image => image.dataUrl));
+  assert.equal(payloadInputs.some(images => images?.some(image => image.dataUrl && !image.fileUrl)), false);
+});
+
 test('clipboard failure releases staged originals so they are not left behind', async () => {
   class ClipboardItem { constructor(formats) { this.formats = formats; } }
   const sent = [];
   const chrome = { runtime: { sendMessage: async message => {
     sent.push(message);
-    if (message.type === 'stageClipboardImages') {
-      return { ok: true, data: { batchId: 'batch-fail', fileUrls: message.urls.map((unused, index) => `file:///C:/Downloads/X/clipboard/batch-fail_${index + 1}.jpg`) } };
+    if (message.phase === 'begin') return { ok: true, data: { batchId: 'batch-fail' } };
+    if (message.phase === 'finish') {
+      return { ok: true, data: { batchId: 'batch-fail', fileUrls: sent[0].urls.map((unused, index) => `file:///C:/Downloads/X/clipboard/batch-fail_${index + 1}.jpg`) } };
     }
     return { ok: true, data: true };
   } } };
@@ -161,8 +184,9 @@ test('oversized profile batches also use local files and confirm the staged batc
   const sent = [];
   const chrome = { runtime: { sendMessage: async message => {
     sent.push(message);
-    if (message.type === 'stageClipboardImages') {
-      return { ok: true, data: { batchId: 'profile-batch', fileUrls: message.urls.map((unused, index) => `file:///C:/Downloads/X/clipboard/profile_${index + 1}.jpg`) } };
+    if (message.phase === 'begin') return { ok: true, data: { batchId: 'profile-batch' } };
+    if (message.phase === 'finish') {
+      return { ok: true, data: { batchId: 'profile-batch', fileUrls: sent[0].urls.map((unused, index) => `file:///C:/Downloads/X/clipboard/profile_${index + 1}.jpg`) } };
     }
     return { ok: true, data: true };
   } } };
@@ -189,6 +213,24 @@ test('GIF file reference is written into the mixed clipboard without an extra bl
   assert.match(html, /1\.gif[^>]*><br><a href/);
   assert.doesNotMatch(html, /<br><br>/);
   assert.equal(await written[0].formats['text/plain'].text(), 'cat wave\nhttps://x.com/a/status/1');
+});
+
+test('image inspection reads PNG dimensions without decoding and falls back for incomplete headers', async () => {
+  let decodes = 0, closes = 0;
+  const sandbox = vm.createContext({ atob, fetch, XCopyCore: require('../core.js'), createImageBitmap: async () => {
+    decodes++;
+    return { width: 2, height: 3, close: () => closes++ };
+  } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../clipboard.js'), 'utf8'), sandbox);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+  const asPng = bytes => 'data:image/png;base64,' + bytes.toString('base64');
+  const dataUrl = asPng(png);
+  const [image, fallback] = await sandbox.XCopyClipboard.inspectImages([{ dataUrl }, { dataUrl: asPng(png.subarray(0, 40)) }]);
+  assert.equal(image.dataUrl, dataUrl);
+  assert.deepEqual([image.width, image.height, fallback.width, fallback.height, decodes, closes], [1, 1, 2, 3, 1, 1]);
+  png.writeUInt32BE(120000001, 16);
+  await assert.rejects(sandbox.XCopyClipboard.inspectImages([{ dataUrl: asPng(png) }]), /尺寸超过/);
+  assert.equal(decodes, 1);
 });
 
 test('profile copy writes the author block and images as mixed HTML and text', async () => {

@@ -255,7 +255,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       await evaluateOn(fixture, 'document.querySelector("#photo .x-copy-post-button").dispatchEvent(new MouseEvent("click",{altKey:true,bubbles:true}))');
       await waitFor(() => evaluateOn(fixture, '!document.querySelector("#photo .x-copy-post-button").disabled'));
       const originalOnly = await evaluateOn(fixture, `(async()=>{const [item]=await navigator.clipboard.read();const text=await(await item.getType('text/plain')).text(),html=await(await item.getType('text/html')).text();const doc=new DOMParser().parseFromString(html,'text/html');return{text,images:doc.querySelectorAll('img').length,noDialog:!document.querySelector('[role=dialog]'),bytesUnchanged:[...doc.querySelectorAll('img')].every(image=>image.src.split(',')[1]===${JSON.stringify(photoBase64)})};})()`);
-      if (originalOnly.text.replace(/\r\n?/g,'\n') !== 'Original\nhttps://x.com/qa/status/101' || originalOnly.images!==3 || !originalOnly.bytesUnchanged || !originalOnly.noDialog) throw new Error('Alt original-only copy failed: '+JSON.stringify(originalOnly));
+      if (originalOnly.text.replace(/\r\n?/g,'\n') !== 'Original\n\n中文译文\nhttps://x.com/qa/status/101' || originalOnly.images !== 0 || !originalOnly.noDialog) throw new Error('Alt text-only copy failed: '+JSON.stringify(originalOnly));
       await evaluateOn(fixture, 'document.querySelector("#photo .x-copy-post-button").dispatchEvent(new MouseEvent("click",{shiftKey:true,bubbles:true}))');
       await waitFor(() => evaluateOn(fixture, '!document.querySelector("#photo .x-copy-post-button").disabled'));
       const mergedCopy = await evaluateOn(fixture, `(async()=>{const [item]=await navigator.clipboard.read({unsanitized:['text/html']});const text=await(await item.getType('text/plain')).text(),html=await(await item.getType('text/html')).text();const images=[...new DOMParser().parseFromString(html,'text/html').querySelectorAll('img')];return {text,types:item.types,images:images.length,src:images[0]?.getAttribute('src'),noDialog:!document.querySelector('[role=dialog]')};})()`);
@@ -294,9 +294,14 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         return selected[0]?.status === 'complete' ? selected[0] : null;
       }, 30000);
       if (!(await evaluateOn(fixture, '!!document.querySelector("#video [data-testid=unlike]")'))) throw new Error('GIF action did not like the post');
-      const readGifClipboard = `(async()=>{const [item]=await navigator.clipboard.read();const text=await(await item.getType('text/plain')).text(),html=await(await item.getType('text/html')).text();const doc=new DOMParser().parseFromString(html,'text/html'),link=doc.querySelector('a');return {text,images:doc.querySelectorAll('img').length,insertionLine:link?.previousSibling?.nodeName==='BR'&&link.previousSibling.previousSibling?.nodeName==='BR',url:link?.href};})()`;
+      const readGifClipboard = `(async()=>{const [item]=await navigator.clipboard.read({unsanitized:['text/html']});const text=await(await item.getType('text/plain')).text(),html=await(await item.getType('text/html')).text();const doc=new DOMParser().parseFromString(html,'text/html'),link=doc.querySelector('a'),images=[...doc.querySelectorAll('img')];return {text,images:images.length,mediaBeforeLink:images.at(-1)?.nextSibling?.nodeName==='BR'&&images.at(-1).nextSibling.nextSibling===link};})()`;
+      const textBeforeGifCopy = await evaluateOn(fixture, readGifClipboard);
+      if (textBeforeGifCopy.text.replace(/\r\n?/g,'\n') !== 'Ordinary video\n\n视频译文\nhttps://x.com/qa/status/303' || textBeforeGifCopy.images) throw new Error('GIF completion wrote to the clipboard before being asked');
+      await waitFor(() => evaluateOn(fixture, '!!document.querySelector("#video .x-copy-gif-ready")'));
+      await evaluateOn(fixture, 'document.querySelector("#video .x-copy-gif-ready").click()');
+      await waitFor(() => evaluateOn(fixture, '!document.querySelector("#video .x-copy-gif-ready").disabled'));
       const gifClipboard = await evaluateOn(fixture, readGifClipboard);
-      if (gifClipboard.text.replace(/\r\n?/g,'\n') !== 'Ordinary video\n\n视频译文\n\nhttps://x.com/qa/status/303' || gifClipboard.images || !gifClipboard.insertionLine) throw new Error('GIF clipboard layout failed: '+JSON.stringify(gifClipboard));
+      if (gifClipboard.text !== textBeforeGifCopy.text || gifClipboard.images !== 1 || !gifClipboard.mediaBeforeLink) throw new Error('GIF clipboard layout failed: '+JSON.stringify(gifClipboard));
       const [gifDownload] = await evaluateOn(swTab, `chrome.downloads.search({id:${videoGif.downloadId}})`);
       const gifBytes = await fs.readFile(gifDownload.filename);
       if (!gifBytes.subarray(0,6).toString().startsWith('GIF8') || gifBytes.at(-1)!==0x3b) throw new Error('Ordinary video GIF invalid');
@@ -325,6 +330,9 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         }finally{encoder.terminate();}
       })()`);
       if(Number(sourceMetadata.nb_frames)!==18||sourceMetadata.width!==96||sourceMetadata.height!==64||Math.abs(Number(sourceMetadata.duration)-0.6)>0.08)throw new Error('Alt source mode changed the downloaded video cadence: '+JSON.stringify(sourceMetadata));
+      await waitFor(() => evaluateOn(fixture, '!!document.querySelector("#video .x-copy-gif-ready")'));
+      await evaluateOn(fixture, 'document.querySelector("#video .x-copy-gif-ready").click()');
+      await waitFor(() => evaluateOn(fixture, '!document.querySelector("#video .x-copy-gif-ready").disabled'));
       const altGifClipboard = await evaluateOn(fixture, readGifClipboard);
       if (JSON.stringify(altGifClipboard) !== JSON.stringify(gifClipboard)) throw new Error('Alt GIF changed the clipboard layout');
       await evaluateOn(fixture, 'document.querySelector("#video .x-copy-post-button").click()');

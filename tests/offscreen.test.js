@@ -4,6 +4,53 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
+test('offscreen merge reads originals once, keeps their order, and passes Blobs to the worker', async () => {
+  let listener, inputs, terminated = false, revoked;
+  const requests = [];
+  const context = vm.createContext({
+    XCopyMedia: require('../media.js'), XCopyGif: require('../gif.js'), FFmpeg: class {},
+    AbortController, URL: class extends URL {
+      static createObjectURL() { return 'blob:chrome-extension://extension/merge'; }
+      static revokeObjectURL(url) { revoked = url; }
+    }, Blob, setTimeout, clearTimeout, setInterval, clearInterval,
+    fetch: async url => {
+      requests.push(url);
+      return new Response(url.includes('FIRST') ? 'first' : 'second', { headers: { 'content-type': 'image/png' } });
+    },
+    Worker: class {
+      constructor(file) { assert.equal(file, 'merge-worker.js'); }
+      postMessage(images) {
+        inputs = images;
+        queueMicrotask(() => this.onmessage({ data: { blob: new Blob(['merged'], { type: 'image/png' }), width: 2, height: 3 } }));
+      }
+      terminate() { terminated = true; }
+    },
+    chrome: { runtime: {
+      id: 'extension', getURL: file => 'chrome-extension://extension/' + file,
+      sendMessage: async () => ({ ok: true }), onMessage: { addListener(callback) { listener = callback; } }
+    } }
+  });
+  const source = fs.readFileSync(path.join(__dirname, '../offscreen.js'), 'utf8')
+    .replace(/^import .+;\r?\n/m, '').replace('export async function convertGif', 'async function convertGif');
+  vm.runInContext(source, context);
+  const sender = { id: 'extension', url: 'chrome-extension://extension/background.js' };
+  const urls = ['FIRST', 'SECOND'].map(name => `https://pbs.twimg.com/media/${name}?format=png&name=orig`);
+  const result = await new Promise(resolve => {
+    assert.ok(listener({ target: 'offscreen', type: 'mergePng', jobId: 'merge-test', urls }, sender, resolve));
+  });
+  try {
+    assert.equal(result.ok, true);
+    assert.deepEqual([result.width, result.height, result.size], [2, 3, 6]);
+    assert.deepEqual(requests, urls);
+    assert.equal(await inputs[0].text(), 'first');
+    assert.equal(await inputs[1].text(), 'second');
+    assert.equal(terminated, true);
+  } finally {
+    listener({ target: 'offscreen', type: 'releaseBlob', jobId: 'merge-test' }, sender, () => {});
+  }
+  assert.equal(revoked, result.url);
+});
+
 test('offscreen conversion acknowledges immediately and isolates terminal results by generation', async () => {
   let listener;
   const context = vm.createContext({

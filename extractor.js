@@ -129,6 +129,53 @@
     return read();
   }
 
+
+  function waitForTranslation(article, getArticle, original, before, beforeGeneric, timeoutMs, settleMs) {
+    return new Promise((resolve, reject) => {
+      const Observer = article.ownerDocument.defaultView.MutationObserver;
+      const observer = new Observer(() => inspect());
+      let current, previous = '', previousWasExplicit = false, settleTimer, deadline, replacementCheck;
+      function finish(value, error) {
+        observer.disconnect();
+        clearTimeout(settleTimer);
+        clearTimeout(deadline);
+        clearInterval(replacementCheck);
+        if (error) reject(error); else resolve(value);
+      }
+      function inspect(settled = false, expired = false) {
+        try {
+          const next = current?.isConnected ? current : getArticle();
+          if (next !== current) {
+            observer.disconnect();
+            current = next;
+            observer.observe(current, { subtree: true, childList: true, characterData: true, attributes: true,
+              attributeFilter: ['data-testid', 'lang', 'dir', 'hidden', 'aria-hidden', 'class', 'style'] });
+          }
+          const state = readState(current);
+          const explicit = state.primary.includes(original) && state.primary.find(value => value !== original);
+          const named = [...current.querySelectorAll('[data-testid*="translat" i] [dir="auto"], [data-testid="translatedText" i], [data-testid="tweetTranslation" i]')]
+            .filter(node => owns(current, node) && visible(node) && !quotedText(current, node) && !node.closest('button, [role="button"], [role="group"]'))
+            .map(text).find(value => state.extras.includes(value) && !before.extras.includes(value));
+          const confirmed = explicit || named;
+          const candidate = confirmed || findTranslation(state, original) || genericTextNodes(current).map(text)
+            .find(value => value !== original && !beforeGeneric.has(value)) || '';
+          const same = candidate === previous && Boolean(confirmed) === previousWasExplicit;
+          if (candidate && (!settleMs || (settled && same))) { finish(candidate); return; }
+          if (expired) { finish(''); return; }
+          if (!same) {
+            clearTimeout(settleTimer);
+            previous = candidate;
+            previousWasExplicit = Boolean(confirmed);
+            if (candidate) settleTimer = setTimeout(() => inspect(true), confirmed ? Math.min(settleMs, 160) : settleMs);
+          }
+        } catch (error) { finish('', error); }
+      }
+      deadline = setTimeout(() => inspect(false, true), timeoutMs);
+      replacementCheck = setInterval(() => { if (!current?.isConnected) inspect(); }, 100);
+      inspect();
+    });
+  }
+
   // Profile header controls live outside any <article>, so they need the same
   // label matching without the post-ownership rules.
   const profileTranslate = /^(?:翻译|翻譯|translate)$/i;
@@ -238,12 +285,8 @@
       const showTranslation = control(article, "translation");
       if (includeTranslation && !translation && showTranslation) {
         showTranslation.click();
-        translation = await waitForValue(() => {
-          const current = getArticle();
-          return findTranslation(readState(current), original) || genericTextNodes(current).map(text)
-            .find(value => value !== original && !beforeGeneric.has(value)) || "";
-        }, timeoutMs, settleMs);
-        if (!translation) throw new Error("X 的译文尚未生成，请展开“显示翻译”后重试");
+        translation = await waitForTranslation(article, getArticle, original, initial, beforeGeneric, timeoutMs, settleMs);
+        if (!translation) throw Object.assign(new Error("X 的译文尚未生成，请展开“显示翻译”后重试"), { translationPending: Boolean(original) });
       }
     }
     return { original, translation: includeTranslation ? translation : '' };
