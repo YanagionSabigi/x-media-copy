@@ -37,6 +37,79 @@ test('source GIF preserves dimensions and frame timing with a full palette', () 
   assert.equal(args[args.indexOf('-loop') + 1], '0');
 });
 
+const samplePixels = 48 * 32;
+const black = new Uint8Array(samplePixels * 3);
+const colorFrame = seed => Uint8Array.from({ length: black.length }, (_, i) => 40 + (i * 31 + seed * 43) % 170);
+const samples = (...frames) => Buffer.concat(frames.map(frame => Buffer.from(frame)));
+const loopFrames = [1, 2, 3, 4, 5, 6].map(colorFrame);
+
+test('compact GIF strips black only at the start and selects the first whole verified cycle', () => {
+  const near = loopFrames.map(frame => frame.map(value => value + 2));
+  const bytes = samples(black, black, ...loopFrames, ...near, ...loopFrames.slice(0, 3));
+  assert.deepEqual(gif.compactWindow(bytes), { startFrame: 2, endFrame: 8, repeated: true });
+});
+
+test('a dark opening, static scene, or an all-black video is left alone', () => {
+  const dark = new Uint8Array(black.length).fill(20);
+  assert.equal(gif.compactWindow(samples(...Array(12).fill(dark))), null);
+  assert.equal(gif.compactWindow(samples(...Array(12).fill(black))), null);
+  assert.equal(gif.compactWindow(samples(dark, dark, ...loopFrames)), null);
+});
+
+test('recurring black transitions and a matching start alone do not remove unique scenes', () => {
+  const distinct = [7, 8, 9, 10].map(colorFrame);
+  const bytes = samples(black, black, ...loopFrames, black, black, ...loopFrames, ...distinct);
+  assert.deepEqual(gif.compactWindow(bytes), { startFrame: 2, endFrame: 20, repeated: false });
+  assert.equal(gif.compactWindow(samples(...loopFrames, ...loopFrames, ...distinct)), null);
+  assert.equal(gif.compactWindow(Uint8Array.of(1, 2)), null);
+});
+
+test('short loops and cycles with a recurring opening blackout retain one complete cycle', () => {
+  const [a, b, c, d] = loopFrames;
+  assert.deepEqual(gif.compactWindow(samples(a, b, c, a, b, c, a, b, c)), { startFrame: 0, endFrame: 3, repeated: true });
+  assert.deepEqual(gif.compactWindow(samples(black, black, a, b, c, d, black, black, a, b, c, d)),
+    { startFrame: 2, endFrame: 8, repeated: true });
+});
+
+test('a small bright title and local changes in the final frame are kept', () => {
+  const title = black.slice();
+  title.fill(255, 0, 21);
+  assert.equal(gif.compactWindow(samples(title, title, ...loopFrames)), null);
+  const cycle = [40, 80, 120, 160].map(value => new Uint8Array(black.length).fill(value));
+  const uniqueEnd = cycle[0].slice();
+  uniqueEnd.fill(135, 0, 15);
+  assert.equal(gif.compactWindow(samples(...cycle, ...cycle, uniqueEnd)), null);
+});
+
+test('visually repeated frames with a different cadence keep the original timing', () => {
+  const [a, b, c] = loopFrames;
+  const frames = samples(a, b, c, a, b, c, a, b, c);
+  const uneven = [0,.04,.08,.12,.16,.20,.24,.36,.40];
+  assert.equal(gif.compactWindow(frames, uneven), null);
+});
+
+test('compact palette and encoding keep the first cycle at source size, frame timing and full palette', () => {
+  const window = { startFrame: 2, endFrame: 8, repeated: true, finalDelay: 4 };
+  const args = gif.argumentsFor('input.mp4', 'output.gif', 'compact', window);
+  const palette = gif.paletteArguments('input.mp4', 'compact', window);
+  const expected = 'trim=start_frame=2:end_frame=8,setpts=PTS-STARTPTS';
+  assert.doesNotMatch([...args, ...palette].join(' '), /fps=|scale=|max_colors=128/);
+  assert.match(palette.join(' '), /max_colors=256:reserve_transparent=0/);
+  assert.equal(args[args.indexOf('-final_delay') + 1], '4');
+  assert.equal(args[args.indexOf('-enc_time_base') + 1], '1:100');
+  assert.ok(args[args.indexOf('-lavfi') + 1].includes(expected));
+  assert.ok(palette[palette.indexOf('-vf') + 1].startsWith(expected));
+  assert.equal(palette[palette.indexOf('-map') + 1], '0:v:0');
+  assert.equal(args[args.indexOf('-loop') + 1], '0');
+});
+
+test('a 24 fps cycle has the true wrap delay on the centisecond GIF clock', () => {
+  const times = Array.from({ length: 18 }, (_, index) => index / 24);
+  assert.deepEqual(gif.compactTiming(times, { startFrame: 0, endFrame: 6 }, .75), { duration: .25, finalDelay: 4 });
+  const uneven = [.02,.07,.15,.215];
+  assert.deepEqual(gif.compactTiming(uneven, { startFrame: 0, endFrame: 3 }, .25), { duration: .2, finalDelay: 7 });
+});
+
 test('unknown GIF modes are rejected', () => {
   for (const mode of [15, 'fast', null]) {
     assert.throws(() => gif.argumentsFor('a.mp4', 'b.gif', mode), /模式/);

@@ -17,7 +17,8 @@ async function copyTree(source, destination) {
   }
 }
 async function main() {
-  const version = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8')).version;
+  const extension = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
+  const version = extension.version_name || extension.version;
   const components = JSON.parse(await fs.readFile(path.join(root, 'vendor/upstream-components.json'), 'utf8'));
   const stage = path.join(root, 'release/upstream-source');
   await fs.mkdir(path.join(stage, 'archives'), { recursive: true });

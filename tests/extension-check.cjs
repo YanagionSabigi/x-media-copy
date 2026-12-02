@@ -34,6 +34,86 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
   await waitFor(() => evaluate('location.protocol === "chrome-extension:" && !!globalThis.chrome?.runtime?.id'));
   const status = await evaluate(`(async()=>{ const response=await chrome.runtime.sendMessage({type:'getJobs'}); return {id:chrome.runtime.id, background:response, version:chrome.runtime.getManifest().version}; })()`);
   console.log(JSON.stringify({ status, extensionId }));
+  if (process.argv.includes('--compact') || process.argv.includes('--e2e')) {
+    const compact = await evaluate(`(async()=>{
+      const {FFmpeg}=await import('./vendor/ffmpeg/index.js');
+      const {convertGif}=await import('./offscreen.js');
+      const encoder=new FFmpeg();
+      const results=[];
+      try {
+        await encoder.load({classWorkerURL:chrome.runtime.getURL('vendor/ffmpeg/worker.js'),coreURL:chrome.runtime.getURL('vendor/core/ffmpeg-core.js'),wasmURL:chrome.runtime.getURL('vendor/core/ffmpeg-core.wasm')});
+        const cycle=Array.from({length:12},(_,i)=>i);
+        const offGrid=Array.from({length:15},(_,i)=>i);
+        for(const [name,frames,expected,blackSeconds,repeated,inputFps=10] of [
+          ['black-then-loop',[-1,-1,-1,...cycle,...cycle,...cycle],12,.3,true],
+          ['black-then-unique-tail',[-1,-1,-1,...cycle,...cycle,17,18,19],27,.3,false],
+          ['unique',[...cycle,17,18,19],15,0,false],
+          ['off-grid',[...offGrid,...offGrid,...offGrid,...offGrid],15,0,true,20]
+        ]) {
+          const width=96,height=64,stride=width*height*3;
+          const raw=new Uint8Array(stride*frames.length);
+          for(const [index,phase] of frames.entries()) {
+            if(phase<0)continue;
+            for(let i=0;i<stride;i+=3){
+              const pixel=i/3,x=pixel%width,y=Math.floor(pixel/width),offset=index*stride+i;
+              raw[offset]=(x*3+phase*19)%256;
+              raw[offset+1]=(y*5+phase*53)%256;
+              raw[offset+2]=(x*3+y*7+phase*31)%256;
+            }
+          }
+          await encoder.writeFile('fixture.rgb',raw);
+          if(await encoder.exec(['-y','-f','rawvideo','-pixel_format','rgb24','-video_size','96x64','-framerate',String(inputFps),'-i','fixture.rgb','-c:v','mpeg4','-q:v','2','fixture.mp4']))throw new Error('Compact fixture encode failed');
+          const input=await encoder.readFile('fixture.mp4');
+          const original=await convertGif({jobId:name+'-source',testBytes:input.slice(),gifMode:'source'});
+          const optimized=await convertGif({jobId:name+'-compact',testBytes:input,gifMode:'compact'});
+          const c=optimized.compaction;
+          if(!c.analyzed||c.repeated!==repeated||Math.abs(c.blackSeconds-blackSeconds)>.001||optimized.frames!==expected||
+              Math.abs(optimized.duration-expected/inputFps)>.011||original.frames!==frames.length||
+              optimized.width!==width||optimized.height!==height)throw new Error(name+': '+JSON.stringify({original,optimized}));
+          const bytes=new Uint8Array(await(await fetch(optimized.url)).arrayBuffer());
+          const gifText=new TextDecoder('latin1').decode(bytes);
+          const loop=gifText.indexOf('NETSCAPE2.0');
+          if(loop<0||bytes[loop+13]!==0||bytes[loop+14]!==0)throw new Error('GIF is missing an infinite loop');
+          if(repeated&&optimized.size>=original.size)throw new Error('Loop reduction did not save bytes');
+          URL.revokeObjectURL(original.url);URL.revokeObjectURL(optimized.url);
+          results.push({name,sourceFrames:original.frames,outputFrames:optimized.frames,sourceBytes:original.size,outputBytes:optimized.size,...c});
+        }
+        return results;
+      }finally{encoder.terminate();}
+    })()`);
+    console.log(JSON.stringify({ compact }));
+    const seamIndex = process.argv.indexOf('--seam-samples');
+    if (seamIndex >= 0) {
+      for (const [name, frames, duration] of [['2', 6, .25], ['3', 9, .38]]) {
+        const input = await fs.readFile(path.resolve(process.argv[seamIndex + 1], name + '.mp4'));
+        const result = await evaluate(`(async()=>{
+          const {convertGif}=await import('./offscreen.js');
+          const bytes=Uint8Array.from(atob(${JSON.stringify(input.toString('base64'))}),byte=>byte.charCodeAt(0));
+          const gif=await convertGif({jobId:'seam-'+${JSON.stringify(name)},testBytes:bytes,gifMode:'compact'});
+          return {width:gif.width,height:gif.height,frames:gif.frames,duration:gif.duration,...gif.compaction};
+        })()`);
+        if (!result.repeated || result.frames !== frames || Math.abs(result.duration - duration) > .001 ||
+            result.width !== 1280 || result.height !== 720) throw new Error('Source-timing regression on clip ' + name + ': '+JSON.stringify(result));
+        console.log(JSON.stringify({ seamTestPost: '2127707479681417676', video: name, ...result }));
+      }
+    }
+    const sampleIndex = process.argv.indexOf('--compact-sample');
+    if (sampleIndex >= 0) {
+      const source = await fs.readFile(path.resolve(process.argv[sampleIndex + 1]));
+      const sample = await evaluate(`(async()=>{
+        const {convertGif}=await import('./offscreen.js');
+        const sample=Uint8Array.from(atob(${JSON.stringify(source.toString('base64'))}),byte=>byte.charCodeAt(0));
+        const ordinary=await convertGif({jobId:'known-post-source',testBytes:sample.slice(),gifMode:'source'});
+        const compact=await convertGif({jobId:'known-post-compact',testBytes:sample,gifMode:'compact'});
+        return {ordinary:{duration:ordinary.duration,frames:ordinary.frames,bytes:ordinary.size},
+          compact:{duration:compact.duration,frames:compact.frames,bytes:compact.size,width:compact.width,height:compact.height,compaction:compact.compaction}};
+      })()`);
+      if (sample.ordinary.frames !== 240 || sample.compact.frames !== 48 || !sample.compact.compaction?.repeated ||
+          Math.abs(sample.compact.duration - 1.6) > .011 || sample.compact.width !== 1200 || sample.compact.height !== 1500 ||
+          sample.compact.bytes >= sample.ordinary.bytes) throw new Error('Regression on post 2127091468544209182: ' + JSON.stringify(sample));
+      console.log(JSON.stringify({ testPost: '2127091468544209182', ...sample }));
+    }
+  }
   if (process.argv.includes('--convert') || process.argv.includes('--e2e') || process.argv.includes('--stress') || process.argv.includes('--volume')) {
     const result = await evaluate(`(async()=>{
       const {FFmpeg}=await import('./vendor/ffmpeg/index.js');
@@ -356,12 +436,23 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         }finally{encoder.terminate();}
       })()`);
       if(Number(sourceMetadata.nb_frames)!==18||sourceMetadata.width!==96||sourceMetadata.height!==64||Math.abs(Number(sourceMetadata.duration)-0.6)>0.08)throw new Error('Alt source mode changed the downloaded video cadence: '+JSON.stringify(sourceMetadata));
-      await waitFor(() => evaluateOn(fixture, '!!document.querySelector("#video .x-copy-gif-ready")'));
-      await evaluateOn(fixture, 'document.querySelector("#video .x-copy-gif-ready").click()');
-      await waitFor(() => evaluateOn(fixture, '!document.querySelector("#video .x-copy-gif-ready").disabled'));
+      await waitFor(() => evaluateOn(fixture, 'document.querySelector(".x-copy-toast")?.textContent.includes("GIF 已加入剪贴板")'));
       const altGifClipboard = await evaluateOn(fixture, readGifClipboard);
       if (altGifClipboard.text !== gifClipboard.text || altGifClipboard.images !== 1 || !altGifClipboard.mediaBeforeLink ||
           require('node:url').fileURLToPath(altGifClipboard.src) !== sourceDownload.filename) throw new Error('Alt GIF changed the clipboard layout');
+      await evaluateOn(fixture, 'document.querySelector("#video .x-copy-gif-button").dispatchEvent(new MouseEvent("click",{shiftKey:true,bubbles:true}))');
+      const compactGif = await waitFor(async () => {
+        const jobs = (await evaluate('chrome.runtime.sendMessage({type:"getJobs"})')).data;
+        const job = jobs.find(job => job.postId === '303' && job.gifMode === 'compact');
+        if (job?.status === 'failed') throw new Error('Shift GIF failed: ' + JSON.stringify(job));
+        return job?.status === 'complete' ? job : null;
+      }, 30000);
+      if (!compactGif.compaction?.analyzed || compactGif.id === videoGif.id || compactGif.id === sourceGif.id) throw new Error('Shift GIF lost its own conversion result');
+      await waitFor(() => evaluateOn(fixture, 'document.querySelector(".x-copy-toast")?.textContent.includes("GIF 已加入剪贴板")'));
+      const [compactDownload] = await evaluateOn(swTab, `chrome.downloads.search({id:${compactGif.downloadId}})`);
+      const compactGifClipboard = await evaluateOn(fixture, readGifClipboard);
+      if (compactGifClipboard.text !== gifClipboard.text || compactGifClipboard.images !== 1 || !compactGifClipboard.mediaBeforeLink ||
+          require('node:url').fileURLToPath(compactGifClipboard.src) !== compactDownload.filename) throw new Error('Shift GIF changed the clipboard layout');
       await evaluateOn(fixture, 'document.querySelector("#video .x-copy-post-button").click()');
       const videoMp4 = await waitFor(async () => {
         const response = await evaluate('chrome.runtime.sendMessage({type:"getJobs"})');
@@ -375,7 +466,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       // Assert the original URL reaches Chrome, rather than requiring the
       // synthetic X URL to exist on the public server.
       if (mp4Download.url !== 'https://video.twimg.com/ext_tw_video/303/a.mp4' || !mp4Download.filename.endsWith('.mp4')) throw new Error('Original MP4 download routing changed');
-      const evidence = { capturedIds, focusFailure, clipboard, originalOnly, mergedCopy, mergedOriginal, jobs, videoGif, sourceGif, gifClipboard, altGifClipboard, videoMp4, ordinaryVideoCopy, download: { bytes: saved.length, filename: downloaded[0].filename }, originalRequests: seen.filter(url => url.includes('name=orig')) };
+      const evidence = { capturedIds, focusFailure, clipboard, originalOnly, mergedCopy, mergedOriginal, jobs, videoGif, sourceGif, gifClipboard, altGifClipboard, compactGif, compactGifClipboard, videoMp4, ordinaryVideoCopy, download: { bytes: saved.length, filename: downloaded[0].filename }, originalRequests: seen.filter(url => url.includes('name=orig')) };
       console.log(JSON.stringify({ e2e: evidence })); await fs.writeFile(path.join(directory, 'evidence.json'), JSON.stringify(evidence,null,2));
       const screenshot = await fixture.call('Page.captureScreenshot', { format: 'png' }); await fs.writeFile(path.join(directory, 'fixture.png'), Buffer.from(screenshot.data,'base64'));
       const popupTarget = await control.call('Target.createTarget', { url: `chrome-extension://${extensionId}/popup.html` });

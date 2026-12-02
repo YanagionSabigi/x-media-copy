@@ -6,7 +6,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
   const ACTIVE = new Set(['queued', 'converting', 'downloading']);
   const CAT_IDS = ['jfedfbgedapdagkghmgibemcoggfppbb', 'oohmdefbjalncfplafanlagojlakmjci'];
   const formatFor = job => job.format || (job.type === 'animated_gif' ? 'gif' : 'mp4');
-  const gifModeFor = job => job.gifMode === 'source' ? 'source' : 'slim';
+  const gifModeFor = job => ['source', 'compact'].includes(job.gifMode) ? job.gifMode : 'slim';
   function createService(api, dependencies = {}) {
     const request = dependencies.fetch || fetch;
     const now = dependencies.now || Date.now;
@@ -360,6 +360,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
           const result = await offscreen({ type: 'convertGif', jobId: job.id, conversionId: `${job.id}:${generation}`, url: job.url, gifMode });
           blobUrl = result.url;
           if (!blobUrl?.startsWith(`blob:chrome-extension://${api.runtime.id}/`)) throw new Error('转换器返回了无效文件');
+          if (gifMode === 'compact' && current()) job.compaction = result.compaction;
           url = blobUrl;
         }
         if (!current()) { if (blobUrl) await offscreen({ type: 'releaseBlob', jobId: job.id }); return; }
@@ -771,7 +772,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
       if (message.type === 'downloadMedia' && kind === 'page') {
         if (!/^\d{1,30}$/.test(message.postId) || !Array.isArray(message.media) || message.media.length > media.MAX_MEDIA) throw new Error('帖子或媒体列表无效');
         if (message.format !== undefined && !['gif', 'mp4'].includes(message.format)) throw new Error('下载格式无效');
-        if (message.gifMode !== undefined && !['slim', 'source'].includes(message.gifMode)) throw new Error('GIF 模式无效');
+        if (message.gifMode !== undefined && !['slim', 'source', 'compact'].includes(message.gifMode)) throw new Error('GIF 模式无效');
         const selected = message.media.map((source, index) => {
           const item = media.normalizeMedia(source);
           if (!item) return null;
@@ -810,7 +811,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
           if (ACTIVE.has(job.status)) return { ...job };
           if (!media.validVideoUrl(job.url)) throw new Error('没有完整 MP4 地址，请回到原帖播放媒体后重新点击');
           job.generation = (job.generation || 0) + 1;
-          job.status = 'queued'; job.error = ''; delete job.downloadId; delete job.fileUrl;
+          job.status = 'queued'; job.error = ''; delete job.downloadId; delete job.fileUrl; delete job.compaction;
           if (message.type === 'retryMp4') job.format = 'mp4';
           await save(job);
           schedule(job);

@@ -1,7 +1,11 @@
 $ErrorActionPreference = 'Stop'
 $packageRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $manifestData = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $packageRoot 'manifest.json') | ConvertFrom-Json
-$archiveName = 'x-media-copy-' + $manifestData.version + '.zip'
+$releaseVersion = $manifestData.version
+if ($manifestData.version_name -match ('^' + [regex]::Escape($releaseVersion) + '-[0-9A-Za-z][0-9A-Za-z.-]*$')) {
+  $releaseVersion = $manifestData.version_name
+}
+$archiveName = 'x-media-copy-' + $releaseVersion + '.zip'
 $archivePath = Join-Path $packageRoot $archiveName
 if (Test-Path -LiteralPath $archivePath) { throw "Release already exists: $archivePath" }
 $stagePath = Join-Path ([IO.Path]::GetTempPath()) ('xcopy-package-' + [Guid]::NewGuid().ToString('N'))

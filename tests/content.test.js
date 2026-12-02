@@ -159,6 +159,25 @@ test('GIF completion while hidden can upgrade the clipboard on return', async ()
   } finally { setup.dom.window.close(); }
 });
 
+test('Shift click on GIF starts the compact mode without changing text copy', async () => {
+  const requests = [];
+  const setup = fixture(`<article><div data-testid="tweetText">Original</div><div data-testid="tweetText">译文</div><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
+    media: true,
+    message: request => {
+      if (request.type === 'downloadMedia') { requests.push(request); return [{ status: 'queued' }]; }
+      return [];
+    }
+  });
+  try {
+    const button = setup.document.querySelector('.x-copy-gif-button');
+    button.dispatchEvent(new setup.dom.window.MouseEvent('click', { shiftKey: true }));
+    await tick(40);
+    assert.equal(requests[0]?.gifMode, 'compact');
+    assert.equal(setup.writes[0]?.plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
+    assert.equal(setup.likes.length, 1);
+  } finally { setup.dom.window.close(); }
+});
+
 test('GIF completion preserves a newer clipboard copy until the user clicks the ready button', async () => {
   const calls = [];
   const gifJob = { id: 'gif-1', status: 'queued', index: 0, extension: 'gif' };

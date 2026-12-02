@@ -17,6 +17,14 @@
     };
     row.append(node);
   }
+  const gifNames = { compact: '精简 GIF（原尺寸 / 原帧时序）', source: '源视频 GIF（源帧率 / 原尺寸）', slim: '瘦身 GIF（10 fps / 480 px / 128 色）' };
+  function compactionText(details) {
+    if (!details.analyzed) return '取样未完成，保留全部画面';
+    if (!details.repeated && !details.blackSeconds) return '保留全部画面';
+    const duration = `${details.inputDuration.toFixed(1)} 秒 → ${details.outputDuration.toFixed(1)} 秒`;
+    const reasons = [details.blackSeconds && '已去除片头黑幕', details.repeated && '仅保留首个循环'].filter(Boolean).join('，');
+    return `${duration} · ${reasons}`;
+  }
   async function refresh() {
     if (interacting) return;
     try {
@@ -29,9 +37,14 @@
       for (const job of jobs.slice().reverse()) {
         const format = job.format || (job.type === 'animated_gif' ? 'gif' : 'mp4');
         const row = document.createElement('div'); row.className = 'job';
-        const heading = document.createElement('p'); heading.textContent = `${format === 'gif' ? (job.gifMode === 'source' ? '源视频 GIF（源帧率 / 原尺寸）' : '瘦身 GIF（10 fps / 480 px / 128 色）') : '视频'} · ${job.postId} · ${labels[job.status] || job.status}`;
+        const heading = document.createElement('p'); heading.textContent = `${format === 'gif' ? (gifNames[job.gifMode] || gifNames.slim) : '视频'} · ${job.postId} · ${labels[job.status] || job.status}`;
         row.append(heading);
         if (job.stage) { const stage = document.createElement('small'); stage.textContent = job.stage; row.append(stage); }
+        if (job.compaction && job.status === 'complete') {
+          const details = document.createElement('small');
+          details.textContent = compactionText(job.compaction);
+          row.append(details);
+        }
         if (job.error) { const error = document.createElement('p'); error.className = 'error'; error.textContent = job.error; row.append(error); }
         if (['queued', 'converting', 'downloading'].includes(job.status)) button(row, '取消', () => send({ type: 'cancelJob', jobId: job.id }));
         else if (job.status === 'failed' || job.status === 'cancelled') {

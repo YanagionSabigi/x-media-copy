@@ -639,9 +639,8 @@
     }, article);
   }
   function convertible(item) { return item.type === 'video' || item.type === 'animated_gif'; }
-  async function handleGif(article, button, sourceMode = false) {
-    const gifMode = sourceMode ? 'source' : 'slim';
-    const gifLabel = sourceMode ? '源视频 GIF' : '瘦身 GIF';
+  async function handleGif(article, button, gifMode) {
+    const gifLabel = { compact: '精简 GIF', source: '源视频 GIF', slim: '瘦身 GIF' }[gifMode];
     await runButtonCopy(button, async (release, report) => {
         assertContext();
         checkNavigation();
@@ -714,10 +713,10 @@
       const label = document.createElement('span');
       label.textContent = 'GIF';
       button.append(svg, label);
-      button.setAttribute('aria-label', '复制贴文、译文和出处链接并自动点赞；点击制作瘦身 GIF，Alt+点击保留源帧率和原尺寸制作 GIF');
-      button.title = '点击：瘦身 GIF（10 fps / 最宽 480 px / 128 色）；Alt+点击：源视频 GIF（源帧率 / 原尺寸）；均复制贴文和译文并自动点赞';
+      button.setAttribute('aria-label', '点击制作瘦身 GIF，Shift+点击制作精简 GIF，Alt+点击制作源视频 GIF');
+      button.title = '点击：瘦身 GIF；Shift+点击：精简 GIF（原尺寸、原帧时序，去片头黑幕和确认的重复周期）；Alt+点击：源视频 GIF';
       button.addEventListener('click', event => {
-        event.preventDefault(); event.stopPropagation(); void handleGif(article, button, event.altKey);
+        event.preventDefault(); event.stopPropagation(); void handleGif(article, button, event.shiftKey ? 'compact' : event.altKey ? 'source' : 'slim');
       });
     }
     const copy = [...group.children].find(node => node.classList.contains('x-copy-post-button'));
