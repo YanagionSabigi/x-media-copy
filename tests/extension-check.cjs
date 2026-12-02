@@ -258,7 +258,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       // offscreen document receives runtime conversion messages.
       await page.call('Page.navigate', { url: `chrome-extension://${extensionId}/popup.html` });
       await waitFor(() => evaluate('location.pathname === "/popup.html" && !!document.getElementById("jobs")'));
-      await evaluateOn(swTab, `chrome.offscreen.createDocument({url:'offscreen.html',reasons:['WORKERS','BLOBS'],justification:'Isolated extension conversion verification'})`);
+      await evaluateOn(swTab, `chrome.offscreen.createDocument({url:'offscreen.html',reasons:['WORKERS','BLOBS','CLIPBOARD'],justification:'Isolated extension conversion verification'})`);
       const offTarget = await waitFor(async () => (await control.call('Target.getTargets')).targetInfos.find(t => t.url === `chrome-extension://${extensionId}/offscreen.html` && t.targetId !== targetId));
       const off = await connect(`ws://${new URL(debugOrigin).host}/devtools/page/${offTarget.targetId}`);
       const seen = [];
@@ -358,9 +358,10 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       if (mergedOriginal.text.replace(/\r\n?/g,'\n') !== 'Original\nhttps://x.com/qa/status/101' || mergedOriginal.images !== 1 || mergedOriginal.nativePng) throw new Error('Alt+Shift merged copy failed: ' + JSON.stringify(mergedOriginal));
       await evaluateOn(fixture, 'document.querySelector("#animation .x-copy-post-button").click()');
       await waitFor(() => evaluateOn(fixture, '!!document.querySelector("#animation [data-like-clicked=true]")'));
-      // Once clipboard succeeds, switching to chat must not discard the user's
-      // explicit media download while X is still confirming its liked state.
+      // Returning to X must not be necessary for the automatic clipboard upgrade.
+      await fixture.call('Emulation.setFocusEmulationEnabled', { enabled: false });
       await control.call('Target.activateTarget', { targetId });
+      await waitFor(() => evaluateOn(fixture, '!document.hasFocus()'));
       const jobs = await waitFor(async () => {
         const response = await evaluate('chrome.runtime.sendMessage({type:"getJobs"})');
         if (response.data?.some(job => job.status === 'failed')) throw new Error('E2E download failed: ' + JSON.stringify(response));
@@ -370,7 +371,10 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       const downloaded = await evaluateOn(swTab, `chrome.downloads.search({id:${jobs[0].downloadId}})`);
       const saved = await fs.readFile(downloaded[0].filename);
       if (!saved.subarray(0,6).toString().startsWith('GIF8') || saved.at(-1)!==0x3b) throw new Error('Downloaded GIF invalid');
+      const backgroundCopy = await waitFor(() => evaluateOn(fixture, `!document.hasFocus() && document.querySelector(".x-copy-toast")?.textContent.includes("GIF 已加入剪贴板")`), 3500)
+        .catch(() => { throw new Error('Downloaded GIF was not added to the clipboard until the X tab regained focus'); });
       await control.call('Target.activateTarget', { targetId: created.targetId });
+      await fixture.call('Emulation.setFocusEmulationEnabled', { enabled: true });
       await waitFor(() => evaluateOn(fixture, '!document.hidden'));
       await waitFor(() => evaluateOn(fixture, 'document.querySelector(".x-copy-toast")?.textContent.includes("GIF 已加入剪贴板")'));
       const animationClipboard = await evaluateOn(fixture, `(async()=>{
@@ -453,6 +457,12 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       const compactGifClipboard = await evaluateOn(fixture, readGifClipboard);
       if (compactGifClipboard.text !== gifClipboard.text || compactGifClipboard.images !== 1 || !compactGifClipboard.mediaBeforeLink ||
           require('node:url').fileURLToPath(compactGifClipboard.src) !== compactDownload.filename) throw new Error('Shift GIF changed the clipboard layout');
+      await evaluateOn(fixture, 'document.querySelector("#video .x-copy-gif-button").click()');
+      await waitFor(() => evaluateOn(fixture, 'document.querySelector(".x-copy-toast")?.textContent.includes("正在制作")'));
+      await evaluateOn(fixture, 'navigator.clipboard.writeText("New clipboard text")');
+      await waitFor(() => evaluateOn(fixture, 'document.querySelector(".x-copy-toast")?.textContent.includes("已保留剪贴板中的新内容")'));
+      const retainedClipboard = await evaluateOn(fixture, 'navigator.clipboard.readText()');
+      if (retainedClipboard !== 'New clipboard text') throw new Error('Automatic GIF update replaced a newer clipboard copy');
       await evaluateOn(fixture, 'document.querySelector("#video .x-copy-post-button").click()');
       const videoMp4 = await waitFor(async () => {
         const response = await evaluate('chrome.runtime.sendMessage({type:"getJobs"})');
@@ -466,7 +476,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       // Assert the original URL reaches Chrome, rather than requiring the
       // synthetic X URL to exist on the public server.
       if (mp4Download.url !== 'https://video.twimg.com/ext_tw_video/303/a.mp4' || !mp4Download.filename.endsWith('.mp4')) throw new Error('Original MP4 download routing changed');
-      const evidence = { capturedIds, focusFailure, clipboard, originalOnly, mergedCopy, mergedOriginal, jobs, videoGif, sourceGif, gifClipboard, altGifClipboard, compactGif, compactGifClipboard, videoMp4, ordinaryVideoCopy, download: { bytes: saved.length, filename: downloaded[0].filename }, originalRequests: seen.filter(url => url.includes('name=orig')) };
+      const evidence = { capturedIds, focusFailure, backgroundCopy, retainedClipboard, clipboard, originalOnly, mergedCopy, mergedOriginal, jobs, videoGif, sourceGif, gifClipboard, altGifClipboard, compactGif, compactGifClipboard, videoMp4, ordinaryVideoCopy, download: { bytes: saved.length, filename: downloaded[0].filename }, originalRequests: seen.filter(url => url.includes('name=orig')) };
       console.log(JSON.stringify({ e2e: evidence })); await fs.writeFile(path.join(directory, 'evidence.json'), JSON.stringify(evidence,null,2));
       const screenshot = await fixture.call('Page.captureScreenshot', { format: 'png' }); await fs.writeFile(path.join(directory, 'fixture.png'), Buffer.from(screenshot.data,'base64'));
       const popupTarget = await control.call('Target.createTarget', { url: `chrome-extension://${extensionId}/popup.html` });

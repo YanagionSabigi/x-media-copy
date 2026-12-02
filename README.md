@@ -2,13 +2,13 @@
 
 Chrome 扩展，在 X 推文底部添加复制与 GIF 按钮。把原文、页面译文、原图和出处一起复制到聊天窗口或文档，也可以下载 MP4，或把视频和动图制作成 GIF。
 
-当前版本 **1.7.0**：[下载安装包](https://github.com/YanagionSabigi/x-media-copy/releases/latest) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
+当前版本 **1.7.1**：[下载安装包](https://github.com/YanagionSabigi/x-media-copy/releases/latest) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
 
 ## 安装
 
 需要 Chrome 116 或以上版本，以及能正常访问 X 的网络环境。
 
-1. 从 [Releases](https://github.com/YanagionSabigi/x-media-copy/releases/latest) 下载 `x-media-copy-1.7.0.zip`，解压到准备长期保留的文件夹。安装插件只需这个 ZIP；`upstream-sources` 归档供源码分发与构建使用。
+1. 从 [Releases](https://github.com/YanagionSabigi/x-media-copy/releases/latest) 下载 `x-media-copy-1.7.1.zip`，解压到准备长期保留的文件夹。安装插件只需这个 ZIP；`upstream-sources` 归档供源码分发与构建使用。
 2. 在 Chrome 地址栏输入 `chrome://extensions`，打开右上角的「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 4. 打开或刷新 `https://x.com/`、`https://twitter.com/` 页面。
@@ -42,7 +42,7 @@ X 推文底部最右侧的复制按钮支持以下操作：
 | Alt + 点击 | 源视频 GIF | 保留源帧率和原尺寸，使用完整的 256 色调色板预算；仍是 GIF，不是原始 MP4 |
 | Shift + 点击 | 精简 GIF | 以原尺寸、原始帧时序和 256 色调色板制作 GIF。去掉可确认的片头黑幕和重复周期 |
 
-**三个模式都复制原文、译文和出处链接，并自动点赞。** 插件先写入文字，下载完成后将 GIF 及静态图一起加入剪贴板。等「GIF 已加入剪贴板」提示后即可一次粘贴。若等待期间复制了别的内容，可回到原帖点击「复制图文与 GIF」。所有媒体按原帖顺序编号（如 `帖子ID_1.gif`、`帖子ID_11.jpg`）。
+**三个模式都复制原文、译文和出处链接，并自动点赞。** 插件先写入文字，下载完成后自动把 GIF 和静态图加入剪贴板。可切去聊天窗口等候，保持 X 标签页打开即可。若等待期间复制了别的内容，扩展会保留它，可回到原帖手动复制。所有媒体按原帖顺序编号（如 `帖子ID_1.gif`、`帖子ID_11.jpg`）。
 
 GIF 无音频、循环播放，保留视频时长，但受格式时间精度限制。按钮不同时下载 MP4，但会复制静态附件。普通视频需要原始 MP4 时，点击复制按钮；Alt+GIF 只是源帧率/原尺寸的 GIF，体积通常更大、转换更慢。
 

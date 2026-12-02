@@ -61,7 +61,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
     async function ensureOffscreen() {
       const contexts = await api.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [api.runtime.getURL('offscreen.html')] });
       if (contexts.length) return;
-      if (!creating) creating = api.offscreen.createDocument({ url: 'offscreen.html', reasons: ['WORKERS', 'BLOBS'], justification: 'Process X videos and photos locally and retain their temporary download URLs.' }).finally(() => { creating = null; });
+      if (!creating) creating = api.offscreen.createDocument({ url: 'offscreen.html', reasons: ['WORKERS', 'BLOBS', 'CLIPBOARD'], justification: 'Process X media locally and add downloaded GIFs to the clipboard.' }).finally(() => { creating = null; });
       await creating;
     }
     async function offscreen(message) {
@@ -711,6 +711,13 @@ if (typeof importScripts === 'function') importScripts('media.js');
         return true;
       }
       if (message.type === 'getJobs') return jobs.filter(job => kind !== 'page' || job.tabId === sender.tab.id).map(job => ({ ...job }));
+      if (message.type === 'upgradeGifClipboard' && kind === 'page') {
+        const { plain, html } = message;
+        if (typeof plain !== 'string' || !plain || plain.length > 262144 ||
+            typeof html !== 'string' || !html || html.length > 1048576) throw new Error('GIF 剪贴板数据无效');
+        const result = await offscreen({ type: 'upgradeGifClipboard', plain, html });
+        return result.written === true;
+      }
       if (message.type === 'getGifClipboardFiles' && kind === 'page') {
         if (!Array.isArray(message.ids) || message.ids.length > media.MAX_MEDIA ||
             message.ids.some(id => typeof id !== 'string' || !id || id.length > 100)) throw new Error('GIF 文件列表无效');

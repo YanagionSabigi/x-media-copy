@@ -39,7 +39,11 @@ function fixture(html, options = {}) {
   };
   Object.assign(dom.window, { XCopyCore: core, XCopyExtractor: fixtureExtractor, XCopyMedia: options.media ? require('../media.js') : undefined,
     chrome: { runtime: { id: 'test-extension', getManifest: () => { if (options.invalidated?.()) throw new Error('Extension context invalidated.'); return {}; }, connect: ({ name }) => { const listeners = []; const port = { name, disconnected: false, onDisconnect: { addListener(fn) { listeners.push(fn); } }, disconnect() { port.disconnected = true; listeners.forEach(fn => fn()); } }; ports.push(port); return port; }, sendMessage: async request => ({ ok: true, data: request.type === 'mergeAndStageImage' && options.stageMergedImage ? await options.stageMergedImage(request) : await options.message?.(request) }), onMessage: { addListener(listener) { runtimeListener = listener; }, removeListener() {} } } },
-    XCopyClipboard: { inspectImages: options.inspectImages, stillOwnsText: options.stillOwnsText, writeText: async data => { await options.beforeWrite?.(data); writes.push(core.buildClipboardPayload(data)); }, writeImage: async data => { await options.beforeWrite?.(data); writes.push({ image: data }); } } });
+    XCopyClipboard: { inspectImages: options.inspectImages, upgradeGifClipboard: async data => {
+      if (!await options.stillOwnsText?.(data)) return false;
+      writes.push(core.buildClipboardPayload(data));
+      return true;
+    }, writeText: async data => { await options.beforeWrite?.(data); writes.push(core.buildClipboardPayload(data)); }, writeImage: async data => { await options.beforeWrite?.(data); writes.push({ image: data }); } } });
   dom.window.eval(fs.readFileSync(path.join(__dirname, "../content.js"), "utf8"));
   return { dom, document: dom.window.document, writes, likes, ports,
     async advance(ms) { const target = clock + ms; let next; while ((next = [...timers].filter(([, timer]) => timer.at <= target).sort((a, b) => a[1].at - b[1].at)[0])) { timers.delete(next[0]); clock = next[1].at; next[1].callback(); await tick(0); } clock = target; },
@@ -92,12 +96,11 @@ test('GIF button copies text, likes the post and downloads one slim GIF', async 
 test('GIF download automatically adds its local file reference to the original clipboard record', async () => {
   for (const clipboardChanged of [false, true]) {
     const job = { id: 'gif-auto', status: 'queued', index: 0 };
-    let checks = 0;
     const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
       media: true,
       stillOwnsText: async data => {
         assert.equal(data.postUrl, 'https://x.com/a/status/1');
-        return !clipboardChanged || ++checks === 1;
+        return !clipboardChanged;
       },
       message: request => {
         if (request.type === 'getGifClipboardFiles') return [{ ...job, fileUrl: 'file:///C:/Downloads/X/1.gif' }];
@@ -111,7 +114,8 @@ test('GIF download automatically adds its local file reference to the original c
       await tick(30);
       assert.equal(setup.writes.length, clipboardChanged ? 1 : 2);
       if (!clipboardChanged) assert.match(setup.writes[1].html, /file:\/\/\/C:\/Downloads\/X\/1\.gif/);
-      assert.ok(setup.document.querySelector('.x-copy-gif-ready'));
+      const button = setup.document.querySelector('.x-copy-gif-ready');
+      assert.equal(button?.textContent, clipboardChanged ? '复制图文与 GIF' : '再次复制图文与 GIF');
     } finally { setup.dom.window.close(); }
   }
 });
@@ -138,7 +142,7 @@ test('ordinary copy of an X animation automatically adds the GIF to the clipboar
   } finally { setup.dom.window.close(); }
 });
 
-test('GIF completion while hidden can upgrade the clipboard on return', async () => {
+test('GIF completion updates the clipboard while X is still hidden', async () => {
   const queued = { id: 'hidden-gif', status: 'queued', format: 'gif', index: 0 };
   const fileUrl = 'file:///C:/Downloads/X/1_1.gif';
   const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
@@ -149,9 +153,10 @@ test('GIF completion while hidden can upgrade the clipboard on return', async ()
     setup.document.querySelector('.x-copy-gif-button').click();
     await tick(0);
     setup.visibility(true);
+    setup.document.querySelector('article').remove();
     setup.jobUpdate({ ...queued, status: 'complete', downloadId: 2, fileUrl });
     await tick(0);
-    assert.equal(setup.writes.length, 1);
+    assert.equal(setup.writes.length, 2);
     setup.visibility(false);
     await tick(0);
     assert.equal(setup.writes.length, 2);
@@ -230,17 +235,22 @@ test('starting GIF work on a second post keeps the first post ready to copy', as
   } finally { setup.dom.window.close(); }
 });
 
-test('a retry from the toolbar can make a failed GIF ready without copying it', async () => {
+test('a retried GIF leaves a newer clipboard copy alone and offers manual copy', async () => {
   const job = { id: 'retry', status: 'failed', error: 'conversion failed' };
+  const fileUrl = 'file:///C:/Downloads/X/retry.gif';
   const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
-    media: true, message: () => [job]
+    media: true,
+    message: request => request.type === 'getGifClipboardFiles' ? [{ id: job.id, index: 0, fileUrl }] : [job]
   });
   try {
     setup.document.querySelector('.x-copy-gif-button').click(); await tick(40);
     assert.equal(setup.document.querySelector('.x-copy-gif-ready'), null);
     setup.jobUpdate({ ...job, generation: 1, format: 'gif', status: 'queued' });
-    setup.jobUpdate({ ...job, generation: 1, format: 'gif', status: 'complete', fileUrl: 'file:///C:/Downloads/X/retry.gif' });
+    setup.jobUpdate({ ...job, generation: 1, format: 'gif', status: 'complete', fileUrl });
+    assert.equal(setup.document.querySelector('.x-copy-gif-ready'), null);
+    await tick(0);
     assert.ok(setup.document.querySelector('.x-copy-gif-ready'));
+    assert.match(setup.document.querySelector('.x-copy-toast').textContent, /已保留剪贴板中的新内容/);
     assert.equal(setup.writes.length, 1);
   } finally { setup.dom.window.close(); }
 });

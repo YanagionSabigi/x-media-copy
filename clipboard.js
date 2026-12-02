@@ -162,13 +162,13 @@
     }
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
   }
-  async function stillOwnsText(data) {
-    try {
-      const current = await navigator.clipboard.readText();
-      return current.replace(/\r\n?/g, '\n') === core.buildClipboardPayload(data).plain;
-    } catch { return false; }
+  async function upgradeGifClipboard(data) {
+    const payload = core.buildClipboardPayload(data);
+    const response = await chrome.runtime.sendMessage({ type: 'upgradeGifClipboard', ...payload });
+    if (!response?.ok) throw new Error(response?.error || '无法将 GIF 加入剪贴板');
+    return response.data === true;
   }
-  const api = { writeText, writeProfile, writeImage, inspectImages, stillOwnsText };
+  const api = { writeText, writeProfile, writeImage, inspectImages, upgradeGifClipboard };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.XCopyClipboard = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

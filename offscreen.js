@@ -229,10 +229,47 @@ function mergeInWorker(originals, jobId) {
   });
 }
 
+function upgradeGifClipboard({ plain, html }) {
+  const input = document.createElement('textarea');
+  document.body.append(input);
+  input.select();
+  let current;
+  let written = false;
+  function readClipboard(event) {
+    event.preventDefault();
+    current = event.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+  }
+  function writeClipboard(event) {
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', plain);
+    event.clipboardData.setData('text/html', html);
+    written = true;
+  }
+  document.addEventListener('paste', readClipboard, { once: true });
+  try {
+    document.execCommand('paste');
+    if (current === undefined) throw new Error('无法检查当前剪贴板内容');
+    if (current !== plain) return false;
+    // Keep the ownership check and both format writes in one synchronous task.
+    document.addEventListener('copy', writeClipboard, { once: true });
+    if (!document.execCommand('copy') || !written) throw new Error('无法将 GIF 加入剪贴板');
+    return true;
+  } finally {
+    document.removeEventListener('paste', readClipboard);
+    document.removeEventListener('copy', writeClipboard);
+    input.remove();
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.target !== 'offscreen') return false;
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('background.js') && sender.url !== undefined) {
     respond({ ok: false, error: '转换请求来源无效' }); return false;
+  }
+  if (message.type === 'upgradeGifClipboard') {
+    try { respond({ ok: true, written: upgradeGifClipboard(message) }); }
+    catch (error) { respond({ ok: false, error: error.message }); }
+    return false;
   }
   if (message.type === 'mergePng') {
     Promise.resolve().then(() => createMergedFile(message.urls, message.jobId))
