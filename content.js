@@ -263,6 +263,7 @@
     if (invalidated || message.type !== 'xCopyJobUpdate') return;
     const job = message.job;
     if (!job || updateGifJob(job) || copying) return;
+    if (job.format === 'gif' && [...gifTasks.values()].some(task => !task.jobs && task.postId === job.postId)) return;
     if (job.status === 'complete') toast(`${job.extension === 'gif' ? 'GIF' : '视频'}已下载，可拖入聊天窗口`);
     else if (job.status === 'failed') toast(`${job.error}；点击扩展图标可查看任务或下载 MP4 备用文件`, true);
   });
@@ -297,10 +298,10 @@
     if (!button) { toast('帖子已离开页面，请在原帖上重试', true); return; }
     void handleCopy(article, button, true, false, false);
   }
-  async function runButtonCopy(button, operation, sourceArticle) {
+  async function runButtonCopy(button, operation, sourceArticle, copyId) {
     if (copying || button.disabled) { toast('正在复制，请稍候'); return; }
     const postUrl = sourceArticle && extractor.postUrl(sourceArticle);
-    const id = ++latestCopy;
+    const id = copyId ?? ++latestCopy;
     const report = (...args) => id === latestCopy ? toast(...args) : null;
     await runCopy(async unlock => {
       button.disabled = true;
@@ -367,6 +368,23 @@
     return entry.result;
   }
   const terminalGifJob = job => ['complete', 'failed', 'cancelled'].includes(job.status);
+  function startGifTask({ original, translation }, postUrl, photos, fixedImages = []) {
+    const postId = postUrl.match(/\/status\/(\d+)/)?.[1];
+    const task = { texts: { original, translation }, postUrl, postId, photos, fixedImages, copyId: latestCopy };
+    const wasReady = gifTasks.get(postUrl)?.ready;
+    gifTasks.delete(postUrl);
+    gifTasks.set(postUrl, task);
+    if (gifTasks.size > 20) gifTasks.delete(gifTasks.keys().next().value);
+    if (wasReady) addButtons();
+    return task;
+  }
+  function trackGifJobs(task, jobs) {
+    if (gifTasks.get(task.postUrl) !== task) return;
+    if (!jobs.length || !jobs.every(job => job.id)) { gifTasks.delete(task.postUrl); return; }
+    task.jobs = new Map(jobs.map(job => [job.id, job]));
+    updateGifState(task);
+    void refreshGifJobs();
+  }
   function updateGifState(task, announce = true) {
     if (gifTasks.get(task.postUrl) !== task || !task.jobs) return;
     const jobs = [...task.jobs.values()];
@@ -387,15 +405,23 @@
     if (task.complete.length) void tryAutoCopyGif(task);
   }
   async function tryAutoCopyGif(task) {
-    const eligible = () => task.ready && gifTasks.get(task.postUrl) === task && task.copyId === latestCopy &&
-      !copying && !invalidated && !document.hidden;
+    const eligible = () => task.complete?.length && task.ready && gifTasks.get(task.postUrl) === task &&
+      task.copyId === latestCopy && !copying && !invalidated && pageActive && document.hasFocus();
     if (task.autoCopyAttempted || !eligible()) return;
-    task.autoCopyAttempted = true;
-    const ownsText = await clipboard.stillOwnsText?.({ ...task.texts, postUrl: task.postUrl });
-    if (!ownsText || !eligible()) return;
     const article = findPost(task.postUrl);
     const button = article && [...article.querySelectorAll('.x-copy-gif-ready')].find(node => node.closest('article') === article);
-    if (button) await copyReadyGif(task, button, true);
+    if (!button) return;
+    task.autoCopyAttempted = true;
+    try {
+      const ownsText = await clipboard.stillOwnsText?.({ ...task.texts, postUrl: task.postUrl });
+      if (ownsText && eligible()) await copyReadyGif(task, button, true);
+    } finally {
+      if (!task.clipboardUpdated && (!pageActive || !document?.hasFocus())) task.autoCopyAttempted = false;
+    }
+  }
+  function resumeGifCopy() {
+    const task = [...gifTasks.values()].find(task => task.copyId === latestCopy);
+    if (task) void tryAutoCopyGif(task);
   }
   function updateGifJob(job) {
     const task = [...gifTasks.values()].find(item => item.jobs?.has(job.id));
@@ -436,10 +462,13 @@
       const epoch = imageEpoch;
       function assertSource() {
         assertPage(epoch);
+        if (automatic && !document.hasFocus()) {
+          const error = new Error('GIF 剪贴板更新暂缓'); error.stalePage = true; throw error;
+        }
         if (!task.ready || gifTasks.get(task.postUrl) !== task || !findPost(task.postUrl)) throw new Error('媒体状态已变化，请在原帖上重试');
       }
       assertSource();
-      const { postUrl, postId, photos, complete, failed, texts } = task;
+      const { postUrl, postId, photos, fixedImages, complete, failed, texts } = task;
       let imageFiles = [], batchId, photoError, gifFiles;
       if (photos.length) {
         report('正在保存静态原图，请保持此页激活');
@@ -461,6 +490,7 @@
       try {
         gifFiles = complete.length ? await send({ type: 'getGifClipboardFiles', ids: complete.map(job => job.id) }) : [];
         const images = [
+          ...fixedImages,
           ...imageFiles.map((fileUrl, index) => ({ index: photos[index].mediaIndex, fileUrl })),
           ...gifFiles
         ].sort((a, b) => (a.index || 0) - (b.index || 0));
@@ -473,6 +503,7 @@
         }
         assertSource();
         await clipboard.writeText({ ...texts, postUrl, images, beforeWrite: assertSource });
+        task.clipboardUpdated = true;
       } catch (error) {
         if (batchId) await send({ type: 'releaseClipboardImages', batchId }).catch(() => {});
         throw error;
@@ -488,12 +519,12 @@
         void send({ type: 'confirmClipboardImages', batchId }).catch(() => report('已复制，可粘贴；未能确认本地图片文件的保留状态', true));
       }
       release();
-    });
+    }, undefined, automatic ? task.copyId : undefined);
   }
   async function copyAndLike(data, sourcePostUrl, epoch, release, report) {
     const photos = (data.media || []).filter(item => item.type === 'photo');
     const merging = !data.textOnly && data.mergePhotos && photos.length > 1;
-    let images = [], mergedDownloadId, confirmation;
+    let images = [], mergedDownloadId, mergedFileUrl, confirmation;
     if (!data.textOnly && !merging) {
       if (data.imageRead) { await data.imageRead.promise; images = data.imageRead.images; discardImageRead(data.imageRead); }
       else images = await prepareImages(photos, sourcePostUrl, epoch);
@@ -507,7 +538,8 @@
         mergedDownloadId = staged?.downloadId;
         assertPage(epoch);
         if (!Number.isInteger(mergedDownloadId) || typeof staged.fileUrl !== 'string') throw new Error('无损合图文件没有准备完成，请重试');
-        images = [{ fileUrl: staged.fileUrl }];
+        mergedFileUrl = staged.fileUrl;
+        images = [{ fileUrl: mergedFileUrl }];
       } else if (clipboard.inspectImages) images = await clipboard.inspectImages(images);
       assertPage(epoch);
       const receipt = await clipboard.writeText({ ...data, images,
@@ -524,6 +556,11 @@
     const imageCount = images.length;
     images = null;
     if (merging) confirmation = send({ type: 'confirmMergedCopy', downloadId: mergedDownloadId }).then(() => true, () => false);
+    const media = data.textOnly ? [] : (data.media || []).map((item, mediaIndex) => ({ ...item, mediaIndex }));
+    const videos = media.filter(item => item.type !== 'photo');
+    const task = videos.some(item => item.type === 'animated_gif') ? startGifTask(data, sourcePostUrl,
+      merging ? [] : media.filter(item => item.type === 'photo'),
+      mergedFileUrl ? [{ index: media.findIndex(item => item.type === 'photo'), fileUrl: mergedFileUrl }] : []) : null;
     report(data.textOnly ? '文案已复制，可粘贴；正在确认点赞状态' : '已复制，可粘贴；正在确认点赞状态');
     release();
     assertContext();
@@ -537,21 +574,24 @@
     const reportStatus = (message, error) => {
       if (!confirmationFailed) report(message, error);
     };
-    const videos = data.textOnly ? [] : (data.media || []).filter(item => item.type !== 'photo');
     // Once copying succeeds, hand explicit media intent to the worker now.
     // Hiding the page may end like confirmation and clear photo caches later.
     const downloadPromise = videos.length ? (async () => {
-      const media = videos.some(item => !item.url) ? await send({ type: 'resolveMedia', media: videos }) : videos;
-      return send({ type: 'downloadMedia', postId: sourcePostUrl.match(/\/status\/(\d+)/)?.[1], media });
+      const resolved = videos.some(item => !item.url) ? await send({ type: 'resolveMedia', media: videos }) : videos;
+      const jobs = await send({ type: 'downloadMedia', postId: sourcePostUrl.match(/\/status\/(\d+)/)?.[1], media: resolved });
+      if (task) trackGifJobs(task, jobs.filter(job => job.format === 'gif'));
+      return jobs;
     })() : null;
     downloadPromise?.catch(() => {});
     const reportDownloads = async message => {
       if (!downloadPromise) return;
       try {
         const jobs = await downloadPromise;
+        if (task?.ready !== undefined) return;
         const failed = jobs.filter(job => job.status === 'failed');
         reportStatus(`${message}；${failed.length ? failed.map(job => job.error).join('；') : `已提交 ${jobs.length} 个媒体下载任务，可在扩展图标中查看或取消`}`, failed.length > 0);
       } catch (error) {
+        if (task && gifTasks.get(task.postUrl) === task && !task.jobs) gifTasks.delete(task.postUrl);
         if (contextError(error)) { showError(error); return; }
         reportStatus(`${message}；媒体下载未启动：${error.message}`, true);
       }
@@ -569,7 +609,7 @@
       unavailable: data.textOnly ? '已复制原文、译文和出处链接；未找到可用的点赞按钮（未触发媒体下载）' : '已复制贴文和出处链接；未找到可用的点赞按钮',
       unconfirmed: data.textOnly ? '已复制原文、译文和出处链接；未能确认点赞，请检查页面（未触发媒体下载）' : '已复制贴文和出处链接；未能确认点赞，请检查页面'
     }[status];
-    reportStatus(message + (imageCount ? (merging ? '（含 1 张合成图）' : `（含 ${imageCount} 张原图）`) : ''), status === "unavailable" || status === "unconfirmed");
+    if (task?.ready === undefined) reportStatus(message + (imageCount ? (merging ? '（含 1 张合成图）' : `（含 ${imageCount} 张原图）`) : ''), status === "unavailable" || status === "unconfirmed");
     await reportDownloads(message);
   }
   async function handleCopy(article, button, textOnly = false, mergePhotos = false, includeTranslation = true) {
@@ -621,12 +661,7 @@
         const photos = allMedia.filter(item => item.type === 'photo');
         if (!media.length) throw new Error('当前帖子没有可转换的视频或动图');
         await clipboard.writeText({ ...texts, postUrl });
-        const task = { texts, postUrl, postId, photos, copyId: latestCopy };
-        const wasReady = gifTasks.get(postUrl)?.ready;
-        gifTasks.delete(postUrl);
-        gifTasks.set(postUrl, task);
-        if (gifTasks.size > 20) gifTasks.delete(gifTasks.keys().next().value);
-        if (wasReady) addButtons();
+        const task = startGifTask(texts, postUrl, photos);
         report('已复制文字；请等待 GIF 加入剪贴板');
         release();
         assertContext();
@@ -634,7 +669,9 @@
         // the page is hidden while resolving its original MP4 address.
         const downloadPromise = (async () => {
           if (media.some(item => !item.url)) media = await send({ type: 'resolveMedia', media });
-          return send({ type: 'downloadMedia', format: 'gif', gifMode, postId, media });
+          const jobs = await send({ type: 'downloadMedia', format: 'gif', gifMode, postId, media });
+          trackGifJobs(task, jobs);
+          return jobs;
         })();
         // Copying succeeded: do not delay the like until media resolution ends.
         // Observe early download failures while the liked state is being confirmed.
@@ -649,14 +686,11 @@
         const message = `已复制贴文、译文和出处链接（${likeText}）`;
         try {
           const jobs = await downloadPromise;
+          if (task.ready !== undefined) return;
           const failed = jobs.filter(job => job.status === 'failed');
           report(`${message}；${failed.length ? failed.map(job => job.error).join('；') : `正在制作 ${jobs.length} 个${gifLabel}，完成后将尝试加入剪贴板`}`, failed.length > 0 || ['unavailable', 'unconfirmed'].includes(status));
-          if (gifTasks.get(postUrl) === task && jobs.length && jobs.every(job => job.id)) {
-            task.jobs = new Map(jobs.map(job => [job.id, job]));
-            updateGifState(task);
-            void refreshGifJobs();
-          }
         } catch (error) {
+          if (gifTasks.get(postUrl) === task && !task.jobs) gifTasks.delete(postUrl);
           if (contextError(error)) throw error;
           report(`${message}；GIF 下载未启动：${error.message}`, true);
         }
@@ -763,8 +797,9 @@
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   document.addEventListener('visibilitychange', () => {
     resetImageState(!document.hidden);
-    if (!document.hidden) void refreshGifJobs();
+    if (!document.hidden) { void refreshGifJobs(); resumeGifCopy(); }
   });
+  addEventListener('focus', resumeGifCopy);
   addEventListener('pagehide', () => resetImageState(false));
   addEventListener('pageshow', () => { if (!pageActive) resetImageState(true); });
   addEventListener('popstate', checkNavigation);

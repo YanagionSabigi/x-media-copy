@@ -182,6 +182,11 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       const offTarget = await waitFor(async () => (await control.call('Target.getTargets')).targetInfos.find(t => t.url === `chrome-extension://${extensionId}/offscreen.html` && t.targetId !== targetId));
       const off = await connect(`ws://${new URL(debugOrigin).host}/devtools/page/${offTarget.targetId}`);
       const seen = [];
+      const animationArg = process.argv.indexOf('--animation-sample');
+      const animationSample = animationArg < 0 ? null : (await fs.readFile(process.argv[animationArg + 1])).toString('base64');
+      const animationId = animationSample ? '2127304371688128816' : '202';
+      const animationKey = animationSample ? 'HXZ4G4rWAAAmSKz' : 'QA';
+      const animationAccount = animationSample ? 'Psaltix' : 'qa';
       async function intercept(session, documentHtml) {
         session.socket.addEventListener('message', async event => {
           const msg = JSON.parse(event.data); if (msg.method !== 'Fetch.requestPaused') return;
@@ -190,9 +195,12 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
           try {
             let type, body;
             if (u.hostname === 'pbs.twimg.com') { type = 'image/png'; body = photoBase64; }
-            else if (u.hostname === 'video.twimg.com') { type = 'video/mp4'; body = sourceBase64; }
+            else if (u.hostname === 'video.twimg.com') {
+              type = 'video/mp4';
+              body = animationSample && u.pathname === '/tweet_video/' + animationKey + '.mp4' ? animationSample : sourceBase64;
+            }
             else if (u.pathname.includes('/graphql/')) {
-              type = 'application/json'; body = Buffer.from(JSON.stringify({ data: { tweets: [{ rest_id: '101', legacy: { extended_entities: { media: ['QA','QB','QC'].map(key => ({ type: 'photo', media_url_https: `https://pbs.twimg.com/media/${key}.png` })) } } }, { rest_id: '202', legacy: { extended_entities: { media: [{ type: 'animated_gif', media_url_https: 'https://pbs.twimg.com/tweet_video_thumb/QA.jpg', video_info: { variants: [{ content_type: 'video/mp4', url: 'https://video.twimg.com/tweet_video/QA.mp4' }] } }] } } }] } })).toString('base64');
+              type = 'application/json'; body = Buffer.from(JSON.stringify({ data: { tweets: [{ rest_id: '101', legacy: { extended_entities: { media: ['QA','QB','QC'].map(key => ({ type: 'photo', media_url_https: `https://pbs.twimg.com/media/${key}.png` })) } } }, { rest_id: animationId, legacy: { extended_entities: { media: [{ type: 'animated_gif', media_url_https: `https://pbs.twimg.com/tweet_video_thumb/${animationKey}.jpg`, video_info: { variants: [{ content_type: 'video/mp4', url: `https://video.twimg.com/tweet_video/${animationKey}.mp4` }] } }] } } }] } })).toString('base64');
             } else if (u.hostname === 'x.com' && documentHtml) { type = 'text/html; charset=utf-8'; body = Buffer.from(documentHtml).toString('base64'); }
             else { await session.call('Fetch.continueRequest', { requestId }); return; }
             await session.call('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: type }, { name: 'Access-Control-Allow-Origin', value: '*' }], body });
@@ -207,7 +215,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       fixture.socket.addEventListener('message', event => { const message = JSON.parse(event.data); if (message.method === 'Runtime.executionContextCreated') contexts.push(message.params.context); });
       await fixture.call('Runtime.enable');
       const bar = '<div role="group"><button data-testid="reply">评论</button><button data-testid="like">喜欢</button><button data-testid="share">分享</button></div>';
-      const html = `<!doctype html><meta charset="utf-8"><style>body{font:16px system-ui}article{width:500px;margin:20px;padding:16px;border:1px solid #aaa}img{width:150px}[role=group]{display:flex;gap:25px}</style><article id="photo"><div data-testid="tweetText">Original #foo-bar</div><div data-testid="tweetText">中文译文（#作品）</div>${['QA','QB','QC'].map(key=>`<img src="https://pbs.twimg.com/media/${key}?format=png&name=small">`).join('')}<a href="/qa/status/101"><time>now</time></a>${bar}</article><article id="animation"><div data-testid="tweetText">Animation</div><video poster="https://pbs.twimg.com/tweet_video_thumb/QA.jpg"></video><a href="/qa/status/202"><time>now</time></a>${bar}</article><script>for(const b of document.querySelectorAll('[data-testid=like]'))b.onclick=()=>{b.dataset.likeClicked='true';if(b.closest('article').id==='animation')setTimeout(()=>b.dataset.testid='unlike',700);else b.dataset.testid='unlike'};fetch('/i/api/graphql/QA/TweetDetail');</script>`;
+      const html = `<!doctype html><meta charset="utf-8"><style>body{font:16px system-ui}article{width:500px;margin:20px;padding:16px;border:1px solid #aaa}img{width:150px}[role=group]{display:flex;gap:25px}</style><article id="photo"><div data-testid="tweetText">Original #foo-bar</div><div data-testid="tweetText">中文译文（#作品）</div>${['QA','QB','QC'].map(key=>`<img src="https://pbs.twimg.com/media/${key}?format=png&name=small">`).join('')}<a href="/qa/status/101"><time>now</time></a>${bar}</article><article id="animation"><div data-testid="tweetText">Animation</div><video poster="https://pbs.twimg.com/tweet_video_thumb/${animationKey}.jpg"></video><a href="/${animationAccount}/status/${animationId}"><time>now</time></a>${bar}</article><script>for(const b of document.querySelectorAll('[data-testid=like]'))b.onclick=()=>{b.dataset.likeClicked='true';if(b.closest('article').id==='animation')setTimeout(()=>b.dataset.testid='unlike',700);else b.dataset.testid='unlike'};fetch('/i/api/graphql/QA/TweetDetail');</script>`;
       await intercept(fixture, html);
       await control.call('Browser.grantPermissions', { origin: 'https://x.com', permissions: ['clipboardSanitizedWrite', 'clipboardReadWrite'] });
       await fixture.call('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -217,7 +225,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         for (const context of contexts.filter(c => !c.auxData?.isDefault)) {
           try {
             const found = await fixture.call('Runtime.evaluate', { contextId: context.id, expression: 'typeof XCopyMediaIndex!=="undefined"?[...XCopyMediaIndex.keys()]:null', returnByValue: true });
-            if (found.result.value?.includes('202')) return found.result.value;
+            if (found.result.value?.includes(animationId)) return found.result.value;
           } catch { /* Context destroyed on navigation. */ }
         }
         return null;
@@ -283,6 +291,20 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       if (!saved.subarray(0,6).toString().startsWith('GIF8') || saved.at(-1)!==0x3b) throw new Error('Downloaded GIF invalid');
       await control.call('Target.activateTarget', { targetId: created.targetId });
       await waitFor(() => evaluateOn(fixture, '!document.hidden'));
+      await waitFor(() => evaluateOn(fixture, 'document.querySelector(".x-copy-toast")?.textContent.includes("GIF 已加入剪贴板")'));
+      const animationClipboard = await evaluateOn(fixture, `(async()=>{
+        const [item] = await navigator.clipboard.read({unsanitized:['text/html']});
+        const plain = await (await item.getType('text/plain')).text();
+        const html = await (await item.getType('text/html')).text();
+        const doc = new DOMParser().parseFromString(html,'text/html');
+        return { plain, image: doc.querySelector('img')?.getAttribute('src'), source: doc.querySelector('a')?.href };
+      })()`);
+      const expectedSource = 'https://x.com/' + animationAccount + '/status/' + animationId;
+      if (!animationClipboard.image || require('node:url').fileURLToPath(animationClipboard.image) !== downloaded[0].filename ||
+          animationClipboard.source !== expectedSource || animationClipboard.plain.replace(/\r\n?/g, '\n') !== 'Animation\n' + expectedSource) {
+        throw new Error('Ordinary X animation copy did not add its downloaded GIF: ' + JSON.stringify(animationClipboard));
+      }
+      console.log(JSON.stringify({ animationClipboard: { postId: animationId, downloadedBytes: saved.length, fileReferenceMatches: true } }));
       await evaluateOn(fixture, `(()=>{const article=document.createElement('article');article.id='video';article.innerHTML='<div data-testid="tweetText">Ordinary video #clip</div><div data-testid="tweetText">视频译文 #视频</div><video src="https://video.twimg.com/ext_tw_video/303/a.mp4"></video><a href="/qa/status/303"><time>now</time></a>'+${JSON.stringify(bar)};article.querySelector('[data-testid=like]').onclick=event=>{event.currentTarget.dataset.testid='unlike'};document.body.append(article);})()`);
       await waitFor(() => evaluateOn(fixture, '!!document.querySelector("#video .x-copy-gif-button")'));
       await control.call('Browser.resetPermissions');

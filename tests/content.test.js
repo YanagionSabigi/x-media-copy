@@ -19,6 +19,7 @@ function fixture(html, options = {}) {
   }
   let hidden = false;
   Object.defineProperty(dom.window.document, 'hidden', { get: () => hidden });
+  dom.window.document.hasFocus = () => !hidden;
   Object.defineProperty(dom.window.document, 'visibilityState', { get: () => hidden ? 'hidden' : 'visible' });
   if (options.observer) dom.window.IntersectionObserver = class {
     constructor(callback) { this.callback = callback; this.targets = new Set(); observations.push(this); }
@@ -113,6 +114,49 @@ test('GIF download automatically adds its local file reference to the original c
       assert.ok(setup.document.querySelector('.x-copy-gif-ready'));
     } finally { setup.dom.window.close(); }
   }
+});
+
+test('ordinary copy of an X animation automatically adds the GIF to the clipboard', async () => {
+  const postId = '2127304371688128816';
+  const queued = { id: 'psaltix-animation', postId, format: 'gif', type: 'animated_gif', status: 'queued', index: 0 };
+  const fileUrl = 'file:///C:/Downloads/X/' + postId + '_1.gif';
+  const setup = fixture(`<article><div data-testid="tweetText">Animation</div><video poster="https://pbs.twimg.com/tweet_video_thumb/HXZ4G4rWAAAmSKz.jpg"></video><a href="https://x.com/Psaltix/status/${postId}"><time>now</time></a>${bar}</article>`, {
+    media: true,
+    stillOwnsText: async () => true,
+    message: request => request.type === 'getGifClipboardFiles' ? [{ id: queued.id, index: 0, fileUrl }] : [queued]
+  });
+  try {
+    setup.document.querySelector('.x-copy-post-button').click();
+    await tick(0);
+    setup.jobUpdate({ ...queued, status: 'complete', extension: 'gif', downloadId: 1, fileUrl });
+    await tick(0);
+    assert.match(setup.document.querySelector('.x-copy-toast').textContent, /GIF 已加入剪贴板/);
+    assert.equal(setup.writes.length, 2);
+    assert.equal(setup.writes[1].plain, setup.writes[0].plain);
+    assert.ok(setup.writes[1].html.includes(`<img src="${fileUrl}"`));
+    assert.equal(setup.likes.length, 1);
+  } finally { setup.dom.window.close(); }
+});
+
+test('GIF completion while hidden can upgrade the clipboard on return', async () => {
+  const queued = { id: 'hidden-gif', status: 'queued', format: 'gif', index: 0 };
+  const fileUrl = 'file:///C:/Downloads/X/1_1.gif';
+  const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
+    media: true, stillOwnsText: async () => true,
+    message: request => request.type === 'getGifClipboardFiles' ? [{ id: queued.id, index: 0, fileUrl }] : [queued]
+  });
+  try {
+    setup.document.querySelector('.x-copy-gif-button').click();
+    await tick(0);
+    setup.visibility(true);
+    setup.jobUpdate({ ...queued, status: 'complete', downloadId: 2, fileUrl });
+    await tick(0);
+    assert.equal(setup.writes.length, 1);
+    setup.visibility(false);
+    await tick(0);
+    assert.equal(setup.writes.length, 2);
+    assert.match(setup.document.querySelector('.x-copy-toast').textContent, /GIF 已加入剪贴板/);
+  } finally { setup.dom.window.close(); }
 });
 
 test('GIF completion preserves a newer clipboard copy until the user clicks the ready button', async () => {
