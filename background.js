@@ -780,7 +780,8 @@ if (typeof importScripts === 'function') importScripts('media.js');
         const added = [];
         for (const item of selected) {
           const format = message.format || formatFor(item);
-          const gifMode = gifModeFor(message);
+          const ordinaryAnimation = message.format === undefined && item.type === 'animated_gif';
+          const gifMode = message.gifMode ?? (ordinaryAnimation ? 'source' : 'slim');
           const existing = jobs.find(job => job.postId === message.postId && job.tabId === sender.tab.id && job.type === item.type && job.url === item.url && formatFor(job) === format && (format !== 'gif' || gifModeFor(job) === gifMode) && ACTIVE.has(job.status));
           if (existing) { added.push({ ...existing }); continue; }
           jobs = jobs.filter(job => ACTIVE.has(job.status) || jobs.indexOf(job) >= jobs.length - 60);

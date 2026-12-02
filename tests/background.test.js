@@ -207,6 +207,30 @@ test('the default slim GIF recipe serializes conversions and deduplicates identi
   assert.equal(conversions.length, 3);
 });
 
+test('ordinary X animation downloads retain source frames while the GIF button can choose slim', async () => {
+  const conversions = [];
+  const started = Promise.withResolvers();
+  const { service } = setup({ convert: async message => {
+    if (message.type === 'convertGif' && conversions.push(message.gifMode) === 2) started.resolve();
+    return { ok: true, url: 'blob:chrome-extension://extension/test' };
+  } });
+  const animation = { type: 'animated_gif', url: 'https://video.twimg.com/tweet_video/ABC.mp4' };
+  const video = { type: 'video', url: 'https://video.twimg.com/ext_tw_video/11/a.mp4' };
+  const request = { type: 'downloadMedia', postId: '123', media: [animation, video] };
+  const [ordinary, originalVideo] = await service.handle(request, page);
+  const gifRequest = { ...request, format: 'gif', media: [animation] };
+  const [slim] = await service.handle({ ...gifRequest, gifMode: 'slim' }, page);
+  const [source] = await service.handle({ ...gifRequest, gifMode: 'source' }, page);
+
+  assert.equal(ordinary.format, 'gif');
+  assert.equal(ordinary.gifMode, 'source');
+  assert.equal(originalVideo.format, 'mp4');
+  assert.notEqual(slim.id, ordinary.id);
+  assert.equal(source.id, ordinary.id);
+  await started.promise;
+  assert.deepEqual(conversions, ['source', 'slim']);
+});
+
 test('source and slim GIF jobs deduplicate independently and retry with their own mode', async () => {
   const conversions = [];
   let release;

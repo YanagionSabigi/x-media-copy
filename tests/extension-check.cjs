@@ -184,8 +184,8 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       const seen = [];
       const animationArg = process.argv.indexOf('--animation-sample');
       const animationSample = animationArg < 0 ? null : (await fs.readFile(process.argv[animationArg + 1])).toString('base64');
-      const animationId = animationSample ? '2127304371688128816' : '202';
-      const animationKey = animationSample ? 'HXZ4G4rWAAAmSKz' : 'QA';
+      const animationId = animationSample ? (process.argv[animationArg + 2] || '2127304371688128816') : '202';
+      const animationKey = animationSample ? (process.argv[animationArg + 3] || 'HXZ4G4rWAAAmSKz') : 'QA';
       const animationAccount = animationSample ? 'Psaltix' : 'qa';
       async function intercept(session, documentHtml) {
         session.socket.addEventListener('message', async event => {
@@ -285,7 +285,8 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         const response = await evaluate('chrome.runtime.sendMessage({type:"getJobs"})');
         if (response.data?.some(job => job.status === 'failed')) throw new Error('E2E download failed: ' + JSON.stringify(response));
         return response.data?.some(job => job.status === 'complete') ? response.data : null;
-      }, 30000);
+      }, animationSample ? 120000 : 30000);
+      if (jobs[0].gifMode !== 'source') throw new Error('Ordinary X animation did not use the source GIF recipe');
       const downloaded = await evaluateOn(swTab, `chrome.downloads.search({id:${jobs[0].downloadId}})`);
       const saved = await fs.readFile(downloaded[0].filename);
       if (!saved.subarray(0,6).toString().startsWith('GIF8') || saved.at(-1)!==0x3b) throw new Error('Downloaded GIF invalid');
