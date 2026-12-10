@@ -2,13 +2,13 @@
 
 Chrome 扩展，在 X 推文底部添加复制与 GIF 按钮。把原文、页面译文、原图和出处一起复制到聊天窗口或文档，也可以下载 MP4，或把视频和动图制作成 GIF。
 
-当前版本 **1.7.1**：[下载安装包](https://github.com/YanagionSabigi/x-media-copy/releases/latest) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
+测试版本 **1.7.2**：[下载安装包](https://github.com/YanagionSabigi/x-media-copy/releases/tag/v1.7.2) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
 
 ## 安装
 
 需要 Chrome 116 或以上版本，以及能正常访问 X 的网络环境。
 
-1. 从 [Releases](https://github.com/YanagionSabigi/x-media-copy/releases/latest) 下载 `x-media-copy-1.7.1.zip`，解压到准备长期保留的文件夹。安装插件只需这个 ZIP；`upstream-sources` 归档供源码分发与构建使用。
+1. 从 [Releases](https://github.com/YanagionSabigi/x-media-copy/releases/tag/v1.7.2) 下载 `x-media-copy-1.7.2.zip`，解压到准备长期保留的文件夹。安装插件只需这个 ZIP；`upstream-sources` 归档供源码分发与构建使用。
 2. 在 Chrome 地址栏输入 `chrome://extensions`，打开右上角的「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 4. 打开或刷新 `https://x.com/`、`https://twitter.com/` 页面。
@@ -28,7 +28,7 @@ X 推文底部最右侧的复制按钮支持以下操作：
 | Shift + 点击 | 原文、译文与出处链接，将静态图片合成一张 PNG |
 | Alt + Shift + 点击 | 合图，同时省略译文 |
 
-**复制成功后按钮即可再次使用**，插件会继续自动给原帖点赞。已点赞的帖子保持原状态。X 的译文超时时，可以选择「复制原文和出处」。静态图片随文字写入剪贴板；视频下载为 MP4，X 动图按源帧率和原尺寸转换为 GIF 后下载，并在剪贴板仍是该帖内容时自动加入。X 单帖最多 20 张图片，扩展会全部读取；Shift 合图同样支持最多 20 张。20 张高分辨率原图的内嵌 HTML 超过 QQ 约 16 MiB 的富文本上限时，扩展会把原图保存到下载目录 `X/clipboard` 并在剪贴板中引用本地文件；QQ 仍可一次粘贴全部 20 张，原图不缩放、不重编码。
+**复制成功后按钮即可再次使用**，插件会继续自动给原帖点赞。已点赞的帖子保持原状态。X 的译文超时时，可以选择「复制原文和出处」。静态图片随文字写入剪贴板；视频下载为 MP4，X 动图按源帧率和原尺寸转换为 GIF 后下载，并在剪贴板仍是该帖内容时自动加入。X 单帖最多 20 张图片，扩展会全部读取；Shift 合图同样支持最多 20 张。单张原图的内嵌地址超过 2 MiB，或整条图文接近 16 MiB 时，扩展会把原图保存到下载目录 `X/clipboard` 并在剪贴板中引用本地文件；QQ 仍可一次粘贴全部 20 张，原图不缩放、不重编码。
 
 译文取自 X 页面，插件不另行翻译。请等出现「已复制，可粘贴」后再切换窗口；译文未生成时，可先在 X 中展开翻译。复制时会清理正文和译文中的话题标签。带引用帖（转帖）的帖子只复制本帖的原文、译文和出处，引用卡片里的文字与媒体不参与复制。
 

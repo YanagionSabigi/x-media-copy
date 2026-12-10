@@ -4,6 +4,8 @@
   // QQ truncates a pasted rich-text record at about 16 MiB. Above this bound,
   // save originals locally and reference them by file path instead of Base64.
   const INLINE_HTML_LIMIT = 16 * 1024 ** 2 - 128 * 1024;
+  // Keep individual src attributes within Chromium's cross-process URL limit.
+  const INLINE_URL_LIMIT = 2 * 1024 ** 2;
   const maxPixels = 120000000;
   async function stageImages(images, onStage) {
     const urls = images.map(image => image?.url);
@@ -42,6 +44,7 @@
   }
   function inlineImagesTooLarge(data, buildPayload) {
     const images = data.images || [];
+    if (images.some(image => !image?.fileUrl && image?.dataUrl?.length > INLINE_URL_LIMIT)) return true;
     const bytes = images.reduce((size, image) => size + (image?.fileUrl ? 0 : image?.dataUrl?.length || 0), 0);
     if (!bytes) return false;
     if (bytes > INLINE_HTML_LIMIT) return true;

@@ -114,11 +114,14 @@ test('oversized inline HTML stages originals and writes local file references in
   assert.ok(sent.some(message => message.type === 'confirmClipboardImages' && message.batchId === 'batch-20'));
 });
 
-test('large clipboard writes send original bytes in bounded messages and build only local HTML', async () => {
+test('a four-photo post below the total HTML limit uses local references for oversized image URLs', async () => {
   const sent = [], payloadInputs = [];
   const urls = Array.from({ length: 4 }, (_, i) => `https://pbs.twimg.com/media/RAW${i}?format=jpg&name=orig`);
-  const dataUrl = 'data:image/jpeg;base64,' + Buffer.alloc(5 * 1024 ** 2).toString('base64');
-  const images = urls.map(url => ({ url, dataUrl }));
+  // The lostack3 post is under the total HTML budget, with three oversized image URLs.
+  const sizes = [3369905, 3725517, 2261020, 895232];
+  const images = urls.map((url, index) => ({
+    url, dataUrl: 'data:image/jpeg;base64,' + Buffer.alloc(sizes[index], index).toString('base64')
+  }));
   class ClipboardItem { constructor(formats) { this.formats = formats; } }
   const chrome = { runtime: { sendMessage: async message => {
     sent.push(message);
@@ -128,11 +131,18 @@ test('large clipboard writes send original bytes in bounded messages and build o
   } } };
   const core = require('../core.js');
   const XCopyCore = { ...core, buildClipboardPayload: data => { payloadInputs.push(data.images); return core.buildClipboardPayload(data); } };
-  const sandbox = vm.createContext({ Blob, ClipboardItem, chrome, XCopyCore, TextEncoder, navigator: { clipboard: { write: async () => {} } } });
+  let written;
+  const sandbox = vm.createContext({ Blob, ClipboardItem, chrome, XCopyCore, TextEncoder, navigator: { clipboard: { write: async items => { written = items; } } } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../clipboard.js'), 'utf8'), sandbox);
   await sandbox.XCopyClipboard.writeText({ original: 'Text', postUrl: 'https://x.com/a/status/1', images });
-  assert.deepEqual(sent.filter(message => message.phase === 'append').map(message => message.dataUrl), images.map(image => image.dataUrl));
+  const appends = sent.filter(message => message.phase === 'append');
+  assert.equal(appends.length, images.length);
+  assert.ok(appends.every((message, index) => message.dataUrl === images[index].dataUrl));
   assert.equal(payloadInputs.some(images => images?.some(image => image.dataUrl && !image.fileUrl)), false);
+  const html = await written[0].formats['text/html'].text();
+  assert.deepEqual(Array.from(html.matchAll(/<img src="([^"]+)"/g), match => match[1]),
+    urls.map((_, i) => `file:///C:/Downloads/X/clipboard/${i}.jpg`));
+  assert.ok(html.length < 2048);
 });
 
 test('clipboard failure releases staged originals so they are not left behind', async () => {

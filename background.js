@@ -211,9 +211,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
         const type = (response.headers.get('content-type') || '').split(';')[0].trim();
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) throw new Error('服务器没有返回可复制的原图');
         const bytes = await readLimited(response, () => work.foreground.size ? ORIGINAL_LIMIT : PREFETCH_RAW_LIMIT, controller.signal);
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
-        const image = { url, dataUrl: `data:${type};base64,${btoa(binary)}`, size: bytes.length, type };
+        const image = { url, dataUrl: `data:${type};base64,${encodeBase64(bytes)}`, size: bytes.length, type };
         if (controller.signal.aborted || !work.owners.size || pendingImages.get(url) !== work) throw new Error('原图读取已取消');
         const cost = image.dataUrl.length * 2;
         // Large click reads still return unchanged bytes, but do not enter the bounded cache.
@@ -227,6 +225,12 @@ if (typeof importScripts === 'function') importScripts('media.js');
       })();
       try { return await Promise.race([reading, cancelled]); }
       finally { cancelTimer(timeout); controller.signal.removeEventListener('abort', onAbort); controller.abort(); }
+    }
+    function encodeBase64(bytes) {
+      if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
+      return btoa(binary);
     }
     async function getOriginalImage(url, owner, speculative, retried = false) {
       if (!owner.live) throw new Error('原图读取已取消');

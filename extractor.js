@@ -263,7 +263,6 @@
     const settleMs = options.settleMs ?? 500;
     const includeTranslation = options.includeTranslation !== false;
     const initial = readState(article);
-    const beforeGeneric = new Set(genericTextNodes(article).map(text));
     if (initial.primary.length >= 2) return { original: initial.primary[0], translation: includeTranslation ? initial.primary[1] : '' };
     let original = core.cleanText(options.cachedOriginal || "");
     let translation = "";
@@ -284,6 +283,7 @@
       translation = findTranslation(initial, original);
       const showTranslation = control(article, "translation");
       if (includeTranslation && !translation && showTranslation) {
+        const beforeGeneric = new Set(genericTextNodes(article).map(text));
         showTranslation.click();
         translation = await waitForTranslation(article, getArticle, original, initial, beforeGeneric, timeoutMs, settleMs);
         if (!translation) throw Object.assign(new Error("X 的译文尚未生成，请展开“显示翻译”后重试"), { translationPending: Boolean(original) });
