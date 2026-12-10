@@ -45,6 +45,17 @@
         const href = current.getAttribute('href') || '';
         // X's own tag boundary is more reliable than guessing punctuation.
         if (/^(?:https:\/\/(?:www\.)?(?:x|twitter)\.com)?\/hashtag\//i.test(href) || current.dataset?.entityType === 'hashtag') return '\u0000';
+        const label = current.textContent.trim();
+        if (/^https?:\/\/t\.co\/[a-z0-9]+$/i.test(href)) {
+          for (const candidate of [root.XCopyLinkIndex?.get(href), current.dataset.expandedUrl, current.title, label]) {
+            if (!/^https?:\/\/[^\s]+$/i.test(candidate) || /(?:…|\.\.\.)$/.test(candidate)) continue;
+            try { return new URL(candidate).href; } catch { /* Try the next complete destination. */ }
+          }
+          return href;
+        }
+        // Mentions and descriptive anchor labels are prose. URL labels use the actual href.
+        if (/^(?:https?:\/\/|[\p{L}\p{N}-]+\.[\p{L}\p{N}-]+)/iu.test(label) &&
+            /^https?:$/.test(current.protocol)) return current.href;
       }
       if (current.tagName === "IMG") return current.getAttribute("alt") || "";
       if (current.tagName === "BR") return "\n";

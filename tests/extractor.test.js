@@ -9,6 +9,24 @@ function fixture(html) {
 }
 const fast = { timeoutMs: 600, settleMs: 0 };
 
+test('copies complete destinations from shortened link labels in original and translated text', async () => {
+  const destination = 'https://genome.ucsc.edu/cgi-bin/hgTracks?db=hs1&position=chr1%3A123986888-124109287';
+  const display = 'genome.ucsc.edu/cgi-bin/hgTrac…';
+  const short = 'https://t.co/HtJGPxTmBg';
+  const { dom, article } = fixture(`<div data-testid="tweetText">Original <a href="${short}" title="${destination}">${display}</a></div>
+    <div data-testid="tweetText">译文（<a href="${destination}"><span>${display}</span></a>）</div>`);
+  try {
+    assert.deepEqual(await extractor.captureTexts(article, fast), {
+      original: 'Original ' + destination, translation: '译文（' + destination + '）'
+    });
+    const link = article.querySelector('a');
+    link.title = 'genome.ucsc.edu/cgi-bin/hgTrac…';
+    assert.equal(extractor.text(link), short);
+    link.title = 'javascript:alert(1)';
+    assert.equal(extractor.text(link), short);
+  } finally { dom.window.close(); }
+});
+
 test('structural hashtag links remove the entire marked label including punctuation', () => {
   const { dom, article } = fixture('<div data-testid="tweetText">正文 <a href="/hashtag/foo">#foo+bar!</a> 继续 <a href="https://example.com/a#section">链接</a></div>');
   assert.equal(extractor.readState(article).primary[0], '正文  继续 链接');

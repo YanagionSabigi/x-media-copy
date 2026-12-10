@@ -43,13 +43,18 @@
       height: Number(item.original_info?.height || item.height) || 0,
       durationMs: Number(item.video_info?.duration_millis || item.durationMs) || 0 };
   }
-  function collectRecords(json) {
+  function collectRecords(json, expandedLinks) {
     const stack = [json], seen = new Set(), records = new Map();
     let count = 0;
     while (stack.length && count++ < 40000) {
       const node = stack.pop();
       if (!node || typeof node !== 'object' || seen.has(node)) continue;
       seen.add(node);
+      // Both legacy entities.urls and long-post entity_set.urls contain these pairs.
+      if (expandedLinks && expandedLinks.size < 500 && typeof node.expanded_url === 'string' &&
+          /^https?:\/\/t\.co\/[a-z0-9]+$/i.test(node.url)) {
+        expandedLinks.set(node.url, node.expanded_url);
+      }
       const legacy = node.legacy || node;
       const postId = String(node.rest_id || legacy.id_str || '');
       const list = legacy.extended_entities?.media || legacy.entities?.media;

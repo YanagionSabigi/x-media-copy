@@ -262,6 +262,9 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       const offTarget = await waitFor(async () => (await control.call('Target.getTargets')).targetInfos.find(t => t.url === `chrome-extension://${extensionId}/offscreen.html` && t.targetId !== targetId));
       const off = await connect(`ws://${new URL(debugOrigin).host}/devtools/page/${offTarget.targetId}`);
       const seen = [];
+      const linkPost = 'https://x.com/PI010101/status/2130754586537607393';
+      const shortLink = 'https://t.co/HtJGPxTmBg';
+      const expandedLink = 'https://genome.ucsc.edu/cgi-bin/hgTracks?db=hs1&position=chr1%3A123986888-124109287';
       const animationArg = process.argv.indexOf('--animation-sample');
       const animationSample = animationArg < 0 ? null : (await fs.readFile(process.argv[animationArg + 1])).toString('base64');
       const animationId = animationSample ? (process.argv[animationArg + 2] || '2127304371688128816') : '202';
@@ -279,7 +282,11 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
               type = 'video/mp4';
               body = animationSample && u.pathname === '/tweet_video/' + animationKey + '.mp4' ? animationSample : sourceBase64;
             }
-            else if (u.pathname.includes('/graphql/')) {
+            else if (u.pathname.endsWith('/LinkedPost')) {
+              type = 'application/json';
+              const entity_set = { urls: [{ url: shortLink, expanded_url: expandedLink, display_url: 'genome.ucsc.edu/cgi-bin/hgTrac…' }] };
+              body = Buffer.from(JSON.stringify({ data: { note_tweet: { note_tweet_results: { result: { entity_set } } } } })).toString('base64');
+            } else if (u.pathname.includes('/graphql/')) {
               type = 'application/json'; body = Buffer.from(JSON.stringify({ data: { tweets: [{ rest_id: '101', legacy: { extended_entities: { media: ['QA','QB','QC'].map(key => ({ type: 'photo', media_url_https: `https://pbs.twimg.com/media/${key}.png` })) } } }, { rest_id: animationId, legacy: { extended_entities: { media: [{ type: 'animated_gif', media_url_https: `https://pbs.twimg.com/tweet_video_thumb/${animationKey}.jpg`, video_info: { variants: [{ content_type: 'video/mp4', url: `https://video.twimg.com/tweet_video/${animationKey}.mp4` }] } }] } } }] } })).toString('base64');
             } else if (u.hostname === 'x.com' && documentHtml) { type = 'text/html; charset=utf-8'; body = Buffer.from(documentHtml).toString('base64'); }
             else { await session.call('Fetch.continueRequest', { requestId }); return; }
@@ -316,6 +323,29 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         }
         console.error(JSON.stringify({ diagnostics, seen })); throw error;
       });
+      await evaluateOn(fixture, "fetch('/i/api/graphql/QA/LinkedPost').then(response => response.json())");
+      await waitFor(async () => {
+        for (const context of contexts.filter(c => !c.auxData?.isDefault)) {
+          const found = await fixture.call('Runtime.evaluate', { contextId: context.id, returnByValue: true,
+            expression: `globalThis.XCopyLinkIndex?.get(${JSON.stringify(shortLink)})` });
+          if (found.result.value === expandedLink) return true;
+        }
+        return false;
+      });
+      const linkedArticle = `<article id="linked"><div data-testid="tweetText">Source: <a href="${shortLink}">genome.ucsc.edu/cgi-bin/hgTrac…</a></div><a href="${linkPost}"><time>now</time></a>${bar}</article>`;
+      await evaluateOn(fixture, `document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(linkedArticle)})`);
+      await waitFor(() => evaluateOn(fixture, '!!document.querySelector("#linked .x-copy-post-button")'));
+      await evaluateOn(fixture, 'document.querySelector("#linked .x-copy-post-button").click()');
+      await waitFor(() => evaluateOn(fixture, '!document.querySelector("#linked .x-copy-post-button").disabled'));
+      const copiedLink = await evaluateOn(fixture, `(async()=>{
+        const [item] = await navigator.clipboard.read();
+        const html = new DOMParser().parseFromString(await (await item.getType('text/html')).text(), 'text/html');
+        return { plain: await (await item.getType('text/plain')).text(), body: html.body.textContent };
+      })()`);
+      if (copiedLink.plain.replace(/\r\n/g, '\n') !== 'Source: ' + expandedLink + '\n' + linkPost ||
+          !copiedLink.body.includes(expandedLink)) throw new Error('Truncated post link: ' + JSON.stringify(copiedLink));
+      console.log(JSON.stringify({ expandedPostLink: expandedLink }));
+      await evaluateOn(fixture, 'document.querySelector("#linked").remove()');
       // Moving to another tab removes focus. A hidden page must stop through
       // lifecycle cleanup before attempting a clipboard write.
       await fixture.call('Emulation.setFocusEmulationEnabled', { enabled: false });

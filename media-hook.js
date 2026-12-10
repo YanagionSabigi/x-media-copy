@@ -9,8 +9,11 @@
   }
   function publish(json) {
     try {
-      const records = globalThis.XCopyMedia.collectRecords(json);
-      if (records.length) window.postMessage({ channel: 'x-copy-media-v1', records: records.slice(0, 200) }, location.origin);
+      const links = new Map();
+      const records = globalThis.XCopyMedia.collectRecords(json, links);
+      if (records.length || links.size) window.postMessage({
+        channel: 'x-copy-media-v1', records: records.slice(0, 200), links: [...links]
+      }, location.origin);
     } catch { /* Metadata failure must not interfere with X requests. */ }
   }
   const originalFetch = window.fetch;
