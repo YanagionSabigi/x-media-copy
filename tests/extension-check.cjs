@@ -295,7 +295,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       fixture.socket.addEventListener('message', event => { const message = JSON.parse(event.data); if (message.method === 'Runtime.executionContextCreated') contexts.push(message.params.context); });
       await fixture.call('Runtime.enable');
       const bar = '<div role="group"><button data-testid="reply">评论</button><button data-testid="like">喜欢</button><button data-testid="share">分享</button></div>';
-      const html = `<!doctype html><meta charset="utf-8"><style>body{font:16px system-ui}article{width:500px;margin:20px;padding:16px;border:1px solid #aaa}img{width:150px}[role=group]{display:flex;gap:25px}</style><article id="photo"><div data-testid="tweetText">Original #foo-bar</div><div data-testid="tweetText">中文译文（#作品）</div>${['QA','QB','QC'].map(key=>`<img src="https://pbs.twimg.com/media/${key}?format=png&name=small">`).join('')}<a href="/qa/status/101"><time>now</time></a>${bar}</article><article id="animation"><div data-testid="tweetText">Animation</div><video poster="https://pbs.twimg.com/tweet_video_thumb/${animationKey}.jpg"></video><a href="/${animationAccount}/status/${animationId}"><time>now</time></a>${bar}</article><script>for(const b of document.querySelectorAll('[data-testid=like]'))b.onclick=()=>{b.dataset.likeClicked='true';if(b.closest('article').id==='animation')setTimeout(()=>b.dataset.testid='unlike',700);else b.dataset.testid='unlike'};fetch('/i/api/graphql/QA/TweetDetail');</script>`;
+      const html = `<!doctype html><meta charset="utf-8"><style>body{font:16px system-ui}article{width:500px;margin:20px;padding:16px;border:1px solid #aaa}img{width:150px}[role=group]{display:flex;gap:25px}</style><article id="photo"><div data-testid="tweetText">Original #foo-bar</div><div data-testid="tweetText">中文译文（#作品）</div>${['QA','QB','QC'].map(key=>`<img src="https://pbs.twimg.com/media/${key}?format=png&name=small">`).join('')}<a href="/qa/status/101"><time>now</time></a>${bar}</article><article id="animation"><video poster="https://pbs.twimg.com/tweet_video_thumb/${animationKey}.jpg"></video><a href="/${animationAccount}/status/${animationId}"><time>now</time></a>${bar}</article><script>for(const b of document.querySelectorAll('[data-testid=like]'))b.onclick=()=>{b.dataset.likeClicked='true';if(b.closest('article').id==='animation')setTimeout(()=>b.dataset.testid='unlike',700);else b.dataset.testid='unlike'};fetch('/i/api/graphql/QA/TweetDetail');</script>`;
       await intercept(fixture, html);
       await control.call('Browser.grantPermissions', { origin: 'https://x.com', permissions: ['clipboardSanitizedWrite', 'clipboardReadWrite'] });
       await fixture.call('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -382,11 +382,12 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         const plain = await (await item.getType('text/plain')).text();
         const html = await (await item.getType('text/html')).text();
         const doc = new DOMParser().parseFromString(html,'text/html');
-        return { plain, image: doc.querySelector('img')?.getAttribute('src'), source: doc.querySelector('a')?.href };
+        const image = doc.querySelector('img');
+        return { plain, prefix: image?.previousSibling?.nodeValue, image: image?.getAttribute('src'), source: doc.querySelector('a')?.href };
       })()`);
       const expectedSource = 'https://x.com/' + animationAccount + '/status/' + animationId;
       if (!animationClipboard.image || require('node:url').fileURLToPath(animationClipboard.image) !== downloaded[0].filename ||
-          animationClipboard.source !== expectedSource || animationClipboard.plain.replace(/\r\n?/g, '\n') !== 'Animation\n' + expectedSource) {
+          animationClipboard.source !== expectedSource || animationClipboard.prefix !== '\u00a0' || animationClipboard.plain !== expectedSource) {
         throw new Error('Ordinary X animation copy did not add its downloaded GIF: ' + JSON.stringify(animationClipboard));
       }
       console.log(JSON.stringify({ animationClipboard: { postId: animationId, downloadedBytes: saved.length, fileReferenceMatches: true } }));

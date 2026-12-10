@@ -51,6 +51,30 @@ test('file-only image references are included without Base64', () => {
   assert.throws(() => core.buildClipboardPayload({ images: [{ fileUrl: 'https://evil.test/a.jpg' }] }), /本地/);
 });
 
+test('GIF-only rich text starts with one space before the first GIF', () => {
+  const postUrl = 'https://x.com/a/status/1';
+  const gif = { fileUrl: 'file:///C:/Downloads/X/1.gif' };
+  const secondGif = { fileUrl: 'file:///C:/Downloads/X/2.gif' };
+  const photo = { fileUrl: 'file:///C:/Downloads/X/3.jpg' };
+  for (const data of [
+    { images: [gif, secondGif] },
+    { original: '#art', gifFileUrls: [gif.fileUrl] }
+  ]) {
+    const { plain, html } = core.buildClipboardPayload({ postUrl, ...data });
+    assert.equal(plain, postUrl);
+    assert.match(html, /^<div>&nbsp;<img /);
+    assert.equal(html.split('&nbsp;').length - 1, 1);
+    assert.match(html, /<br><a href=/);
+  }
+  for (const data of [
+    {}, { images: [photo] }, { images: [gif, photo] }, { images: [photo, gif] },
+    { images: [{ dataUrl: 'data:image/png;base64,AAAA' }], gifFileUrls: [gif.fileUrl] },
+    { original: 'Caption', images: [gif] }, { translation: '译文', images: [gif] }
+  ]) {
+    assert.doesNotMatch(core.buildClipboardPayload({ postUrl, ...data }).html, /&nbsp;/);
+  }
+});
+
 test('GIF files are referenced by local path directly before the source', () => {
   const result = core.buildClipboardPayload({
     original: 'cat wave', postUrl: 'https://x.com/a/status/1',

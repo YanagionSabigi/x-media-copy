@@ -113,9 +113,10 @@ test('GIF download automatically adds its local file reference to the original c
       setup.jobUpdate({ ...job, status: 'complete', fileUrl: 'file:///C:/Downloads/X/1.gif' });
       await tick(30);
       assert.equal(setup.writes.length, clipboardChanged ? 1 : 2);
-      if (!clipboardChanged) assert.match(setup.writes[1].html, /file:\/\/\/C:\/Downloads\/X\/1\.gif/);
       const button = setup.document.querySelector('.x-copy-gif-ready');
       assert.equal(button?.textContent, clipboardChanged ? '复制图文与 GIF' : '再次复制图文与 GIF');
+      if (clipboardChanged) { button.click(); await tick(30); }
+      assert.match(setup.writes[1].html, /^<div>&nbsp;<img src="file:\/\/\/C:\/Downloads\/X\/1\.gif"/);
     } finally { setup.dom.window.close(); }
   }
 });

@@ -99,7 +99,7 @@
     const htmlSections = [];
     if (original) htmlSections.push(htmlText(original));
     if (translation) htmlSections.push(htmlText(translation));
-    let imageHtml = '', localSource = '';
+    let imageHtml = '', localSource = '', hasStaticImage = false;
     if (mergedImageFileUrl) {
       try {
         const url = new URL(mergedImageFileUrl);
@@ -111,6 +111,7 @@
       const local = item?.fileUrl ? fileImageUrl(item.fileUrl) : localSource;
       if (item?.fileUrl && !local) throw new Error('图片的本地文件引用无效');
       if (local || /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(item.dataUrl || '')) {
+        if (!/\.gif$/i.test(local)) hasStaticImage = true;
         imageHtml += `<img src="${escapeHtml(local || item.dataUrl)}" alt="" style="max-width:100%;height:auto;vertical-align:bottom">`;
       }
     }
@@ -124,7 +125,9 @@
     const body = htmlSections.join('<br><br>');
     const link = postUrl ? `<a href="${escapeHtml(postUrl)}">${escapeHtml(postUrl)}</a>` : '';
     const content = [body, imageHtml, gifHtml].filter(Boolean).join('<br>');
-    return { plain, html: `<div>${[content, link].filter(Boolean).join('<br>')}</div>` };
+    // Keep the single leading space visible when a chat pastes a GIF-only record.
+    const prefix = !text && !hasStaticImage && (imageHtml || gifHtml) ? '&nbsp;' : '';
+    return { plain, html: `<div>${prefix}${[content, link].filter(Boolean).join('<br>')}</div>` };
   }
 
   // A profile media batch: author block, bio, its translation, the profile
