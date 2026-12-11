@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "X 图文复制与媒体下载",
   "version": "1.7.5",
-  "version_name": "1.7.5-rc",
+  "version_name": "1.7.5",
   "description": "复制原文、译文与 orig 原图并点赞；支持源尺寸 GIF、瘦身 GIF 和精简循环 GIF。",
   "minimum_chrome_version": "116",
   "permissions": [
