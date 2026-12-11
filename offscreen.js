@@ -34,8 +34,10 @@ async function downloadInput(url, signal) {
 async function probe(ffmpeg, filename, output) {
   // Read stored GIF timings: the demuxer's default replaces 10 ms delays
   // with 100 ms and would incorrectly reject preserved 60 fps timestamps.
-  const timing = filename.endsWith('.gif') ? ['-min_delay', '0'] : [];
-  const code = await ffmpeg.ffprobe(['-v', 'error', ...timing, '-select_streams', 'v:0', '-show_entries', 'stream=width,height,avg_frame_rate,r_frame_rate,duration,nb_frames:format=duration', '-of', 'json', '-o', output, filename], 20000);
+  const isGif = filename.endsWith('.gif');
+  const timing = isGif ? ['-min_delay', '0'] : ['-read_intervals', '%+#' + gif.maxSamples];
+  const entries = 'stream=width,height,avg_frame_rate,r_frame_rate,duration,duration_ts,time_base,nb_frames:format=duration';
+  const code = await ffmpeg.ffprobe(['-v', 'error', ...timing, '-select_streams', 'v:0', '-show_entries', entries + (isGif ? '' : ':packet=pts,dts'), '-of', 'json', '-o', output, filename], 20000);
   let result;
   try { result = await ffmpeg.readFile(output, 'utf8'); }
   catch { throw new Error(`无法读取视频信息（FFprobe 返回 ${code}，没有输出文件）`); }
@@ -69,7 +71,9 @@ export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
         if (code !== 0) throw new Error('无法取样');
         const timelineCode = await ffmpeg.ffprobe(gif.timelineArguments('input.mp4', 'timeline.json'), 120000);
         if (timelineCode !== 0 && timelineCode !== -1) throw new Error('无法读取帧时序');
-        const { frames: timeline } = JSON.parse(await ffmpeg.readFile('timeline.json', 'utf8'));
+        // This WASM build can keep show_packets enabled after the input probe.
+        const report = JSON.parse(await ffmpeg.readFile('timeline.json', 'utf8'));
+        const timeline = report.frames ?? report.packets_and_frames.filter(entry => entry.type === 'frame');
         const sampleTimes = timeline.map(frame => Number(frame.best_effort_timestamp_time));
         const candidate = gif.compactWindow(await ffmpeg.readFile('analysis.rgb'), sampleTimes);
         if (candidate) {
@@ -86,7 +90,7 @@ export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
       }
     }
     const paletteArgs = gif.paletteArguments('input.mp4', gifMode, window);
-    const outputArgs = gif.argumentsFor('input.mp4', 'output.gif', gifMode, window);
+    const outputArgs = gif.argumentsFor('input.mp4', 'output.gif', gifMode, window, info.finalDelay);
     stage = gifMode === 'slim' ? '分析瘦身 GIF 的调色板' : '分析原视频色彩'; notify(jobId, stage);
     const paletteCode = await ffmpeg.exec(paletteArgs, gif.limits.timeout);
     if (paletteCode !== 0) throw new Error('GIF 调色板生成失败');
@@ -116,7 +120,8 @@ export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
   } catch (error) {
     if (timedOut) throw new Error('GIF 转换超过 10 分钟，请下载原始 MP4');
     if (controller.signal.aborted) throw new Error('GIF 转换已取消');
-    throw new Error(`${error?.message || String(error)}${logs.length ? `（${logs.slice(-4).join(' ').slice(-500)}）` : ''}`);
+    const details = logs.filter(line => line.trim() !== 'Aborted()').slice(-4).join(' ').slice(-500);
+    throw new Error(`${error?.message || String(error)}${details ? `（${details}）` : ''}`);
   } finally {
     clearTimeout(timer); clearInterval(heartbeat); ffmpeg.terminate(); active = null;
   }

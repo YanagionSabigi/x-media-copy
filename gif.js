@@ -11,12 +11,33 @@
     if (duration > limits.seconds) throw new Error('动图时长超过 60 秒，请下载 MP4 备用文件');
     if (width * height > limits.framePixels) throw new Error('视频单帧面积超过 4K（3840×2160）上限，请下载 MP4 备用文件');
   }
+  // MP4 sample durations are in decode order. With reordered frames the last
+  // presentation timestamp can already exceed the duration reported by FFprobe.
+  function presentationTiming(stream, packets) {
+    const ticks = Number(stream.duration_ts);
+    if (!Array.isArray(packets) || !packets.length || packets.length > maxSamples ||
+        packets.length !== Number(stream.nb_frames) || !Number.isSafeInteger(ticks) || ticks <= 0) return null;
+    const pts = packets.map(packet => packet.pts), dts = packets.map(packet => packet.dts);
+    if (!pts.every(Number.isSafeInteger) || !dts.every((t, i) => Number.isSafeInteger(t) && (!i || t > dts[i - 1]))) return null;
+    const [numerator, denominator] = String(stream.time_base).split('/').map(Number);
+    if (!(numerator > 0 && denominator > 0)) return null;
+    const last = pts.indexOf(Math.max(...pts));
+    const span = pts[last] - Math.min(...pts);
+    const hold = ticks > span ? ticks - span : (dts[last + 1] ?? dts[0] + ticks) - dts[last];
+    if (hold <= 0) return null;
+    const duration = (span + hold) * numerator / denominator;
+    // Round endpoints separately so fractional-rate frames do not accumulate drift.
+    const finalDelay = Math.max(1, Math.round(duration * 100) - Math.round(span * numerator * 100 / denominator));
+    return { duration, finalDelay };
+  }
   function parseProbe(probe, size) {
     const stream = probe.streams?.[0];
     if (!stream) throw new Error('媒体没有可解码的视频流');
     const parts = String(stream.avg_frame_rate || stream.r_frame_rate || '').split('/').map(Number);
     const fps = parts.length === 2 ? parts[0] / parts[1] : parts[0];
     const result = { size, width: Number(stream.width), height: Number(stream.height), fps, duration: Number(stream.duration || probe.format?.duration) };
+    const timing = presentationTiming(stream, probe.packets);
+    if (timing) Object.assign(result, timing);
     validate(result);
     return result;
   }
@@ -114,14 +135,15 @@
   function checkMode(mode) {
     if (!modes.includes(mode)) throw new Error('GIF 模式无效');
   }
-  function argumentsFor(input, output, mode = 'slim', window) {
+  function argumentsFor(input, output, mode = 'slim', window, sourceFinalDelay) {
     checkMode(mode);
     if (mode !== 'slim') {
       const trim = mode === 'compact' ? trimFilter(window) : '';
       const graph = trim ? `[0:v:0]${trim}[cycle];[cycle][1:v:0]paletteuse=dither=sierra2_4a` :
         '[0:v:0][1:v:0]paletteuse=dither=sierra2_4a';
-      const timing = mode === 'compact' ? ['-enc_time_base', '1:100'] : [];
-      if (mode === 'compact' && window) timing.push('-final_delay', String(window.finalDelay));
+      const timing = ['-enc_time_base', '1:100'];
+      const finalDelay = window?.finalDelay ?? sourceFinalDelay;
+      if (finalDelay !== undefined) timing.push('-final_delay', String(finalDelay));
       return ['-i', input, '-i', 'palette.png', '-lavfi', graph,
         '-an', '-fps_mode', 'passthrough', ...timing, '-loop', '0', '-fs', String(limits.output), output];
     }
@@ -147,7 +169,7 @@
     if (!Array.isArray(result.streams) || !result.streams.length) throw new Error('媒体没有可解码的视频流');
     return result;
   }
-  const api = { limits, preset, modes, validate, parseProbe, argumentsFor, paletteArguments, parseProbeOutput, sampleArguments, timelineArguments, compactWindow, compactTiming };
+  const api = { limits, preset, modes, maxSamples, validate, parseProbe, argumentsFor, paletteArguments, parseProbeOutput, sampleArguments, timelineArguments, compactWindow, compactTiming };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.XCopyGif = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

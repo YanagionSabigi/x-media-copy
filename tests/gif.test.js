@@ -120,6 +120,27 @@ test('GIF probe handles rational frame rates and rejects broken probe data', () 
   assert.deepEqual(gif.parseProbe({ streams: [{ width: 100, height: 90, avg_frame_rate: '30000/1001' }], format: { duration: '1.5' } }, 1000), { size: 1000, width: 100, height: 90, fps: 30000 / 1001, duration: 1.5 });
   assert.throws(() => gif.parseProbe({ streams: [] }, 100));
 });
+test('reordered MP4 samples preserve the presentation end and final GIF hold', () => {
+  const stream = { width: 600, height: 1000, avg_frame_rate: '625/64', duration: '2.56',
+    duration_ts: 256, nb_frames: '4', time_base: '1/100' };
+  // Same track length, first DTS and final PTS/DTS as post 2131125940533313718.
+  const packets = [{ pts: 0, dts: -14 }, { pts: 213, dts: 0 }, { pts: 188, dts: 188 }, { pts: 288, dts: 238 }];
+  const info = gif.parseProbe({ streams: [stream], packets }, 1000);
+  assert.equal(info.duration, 2.92);
+  assert.equal(info.finalDelay, 4);
+  for (const mode of ['source', 'compact']) {
+    const args = gif.argumentsFor('in.mp4', 'out.gif', mode, undefined, info.finalDelay);
+    assert.equal(args[args.indexOf('-final_delay') + 1], '4');
+  }
+  // The last displayed frame can precede another packet in decode order.
+  const reordered = packets.map((packet, i) => ({ ...packet, pts: [0, 213, 288, 188][i] }));
+  assert.equal(gif.parseProbe({ streams: [stream], packets: reordered }, 1000).finalDelay, 50);
+  assert.equal(gif.parseProbe({ streams: [stream], packets: packets.slice(1) }, 1000).duration, 2.56);
+  const tooLong = [...packets.slice(0, 3), { pts: 6000, dts: 238 }];
+  assert.throws(() => gif.parseProbe({ streams: [stream], packets: tooLong }, 1000), /超过 60 秒/);
+  const atLimit = { ...stream, duration: '60', duration_ts: 36000, time_base: '1/600' };
+  assert.equal(gif.parseProbe({ streams: [atLimit], packets }, 1000).duration, 60);
+});
 test('FFprobe legacy unset exit status requires valid structured output', () => {
   assert.equal(gif.parseProbeOutput(-1, '{"streams":[{"width":96}]}').streams[0].width, 96);
   assert.throws(() => gif.parseProbeOutput(1, '{"streams":[{}]}'));
