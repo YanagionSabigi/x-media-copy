@@ -102,6 +102,20 @@ test("recovers original when translation was displayed before extension loaded",
   dom.window.close();
 });
 
+test('timeline timestamps take priority over links in text and quoted headers', () => {
+  const dom = new JSDOM(`<article data-testid="tweet">
+    <div data-testid="User-Name"><a href="/author/status/123"><time>main</time></a></div>
+    <div data-testid="tweetText"><a href="/other/status/456">link</a></div>
+    <div role="link"><div data-testid="User-Name"><a href="/quoted/status/789"><time>quote</time></a></div></div>
+  </article>`);
+  try {
+    const article = dom.window.document.querySelector('article');
+    assert.equal(extractor.postUrl(article), 'https://x.com/author/status/123');
+    article.querySelector('a').remove();
+    assert.equal(extractor.postUrl(article), '');
+  } finally { dom.window.close(); }
+});
+
 test("ignores quote text and quote status links in the same article", async () => {
   const { dom, article } = fixture(`
     <div data-testid="tweetText">Main post</div><div lang="zh">主帖译文</div>

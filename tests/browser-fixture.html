@@ -1,10 +1,10 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>X text copy regression fixture</title>
 <link rel="stylesheet" href="../content.css">
-<style>body{font:14px system-ui;background:#15202b;color:#8b98a5}main{width:360px;margin:20px auto}article{padding:12px;border:1px solid #38444d}article [data-testid="tweetText"]{color:#fff}article a{color:#1d9bf0}article [role="group"]{display:flex;align-items:center;justify-content:space-between;margin-top:8px;height:34px}article [role="group"]>button:not(.x-copy-post-button){border:0;background:none;color:inherit;padding:4px}video{width:120px;height:40px}</style>
+<style>body{font:14px system-ui;background:#15202b;color:#8b98a5}main{width:360px;margin:20px auto}article{padding:12px;border:1px solid #38444d}article [data-testid="tweetText"]{color:#fff}article a{color:#1d9bf0}article [role="group"]{display:flex;align-items:center;justify-content:space-between;margin-top:8px;height:34px}article [role="group"]>button[data-testid]{border:0;background:none;color:inherit;padding:4px}video{width:120px;height:40px}</style>
 <body><main><h1>贴文与出处复制测试</h1>
 <article id="translated"><div data-testid="tweetText">XCopyBrowserTest Original #art<br>Second line 🐱<br>#猫 #2026</div><div><span id="translate">显示翻译</span></div><a href="https://x.com/test_fixture/status/987654321?=20&amp;t=discard"><time>翻译测试帖</time></a></article>
 <article id="photo"><div data-testid="tweetText">Photo post #photo</div><img alt="图片" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"><a href="https://x.com/test_fixture/status/2?s=20"><time>图片帖</time></a></article>
-<article id="video"><div data-testid="tweetText">Video post #video</div><video></video><a href="https://x.com/test_fixture/status/3/video/1?s=20"><time>视频帖</time></a></article>
+<article id="video" data-testid="tweet"><div data-testid="User-Name"><a role="link" href="https://x.com/test_fixture/status/3?s=20"><time>视频帖</time></a></div><div data-testid="tweetText">Video post #video</div><video poster="https://pbs.twimg.com/tweet_video_thumb/ABC.jpg"></video></article>
 <article id="gif"><div data-testid="tweetText">GIF post #gif</div><div data-testid="videoPlayer">GIF</div><a href="https://x.com/test_fixture/status/4?s=20"><time>GIF 帖</time></a></article>
 <article id="text"><div data-testid="tweetText">Text-only #words</div><a href="https://x.com/test_fixture/status/5?s=20"><time>无附件帖</time></a></article>
 <article id="empty"><video></video><a href="https://x.com/test_fixture/status/6?s=20"><time>无文字视频帖</time></a></article>
@@ -33,6 +33,23 @@ Object.defineProperty(navigator,'clipboard',{value:{async write(items){
   const record={};for(const type of items[0].types)record[type]=await(await items[0].getType(type)).text();
   testWrites.push(record);
 }}});
+async function checkGifLayout() {
+  const row = document.querySelector('#video [role="group"]');
+  const job = { id:'test', index:0, status:'complete', fileUrl:'file:///C:/Downloads/X/3.gif' };
+  chrome.runtime.sendMessage = async ({type}) => ({ok:true, data:type==='upgradeGifClipboard' ? true : [job]});
+  row.querySelector('.x-copy-gif-button').click();
+  for (let i=0; i<50 && !row.querySelector('.x-copy-gif-ready'); i++) await new Promise(resolve=>setTimeout(resolve,20));
+  const ready = row.querySelector('.x-copy-gif-ready');
+  if (!ready?.textContent.includes('再次复制')) return testErrors.push('Missing GIF ready button');
+  for (const action of row.querySelectorAll('[data-testid]')) action.style.flex='0 0 48px';
+  for (const width of [334, 575]) {
+    row.style.width = width+'px';
+    if (ready.scrollWidth > ready.clientWidth || ready.scrollHeight > ready.clientHeight || row.scrollWidth > row.clientWidth) {
+      testErrors.push(`GIF ready label needs ${ready.scrollWidth}x${ready.scrollHeight}, got ${ready.clientWidth}x${ready.clientHeight}, row ${row.scrollWidth}/${width}`);
+    }
+  }
+  row.style.removeProperty('width');
+}
 window.runFixture=async function(){
   const expected=[
     'XCopyBrowserTest Original\nSecond line 🐱\n\nXCopyBrowserTest 中文译文\nhttps://x.com/test_fixture/status/987654321',
@@ -44,10 +61,13 @@ window.runFixture=async function(){
   ];
   const buttons=[...document.querySelectorAll('.x-copy-post-button')];
   window.buttonLayout=buttons.map(button=>{const rect=button.getBoundingClientRect(),share=button.parentElement.querySelector('[data-testid="share"]').getBoundingClientRect();return{width:rect.width,height:rect.height,last:button===button.parentElement.lastElementChild,sameRow:Math.abs((rect.top+rect.height/2)-(share.top+share.height/2))<1,rightOfShare:rect.left>=share.right};});
-  for(const button of buttons){button.click();while(button.disabled)await new Promise(resolve=>setTimeout(resolve,50));}
+  for(const button of buttons){button.dispatchEvent(new MouseEvent('click',{altKey:true,bubbles:true}));while(button.disabled)await new Promise(resolve=>setTimeout(resolve,50));}
+  // Clipboard writes finish before X confirms its last like.
+  for (let i=0; i<50 && document.querySelector('article [data-testid="like"]'); i++) await new Promise(resolve=>setTimeout(resolve,20));
   const passed=buttons.length===6&&testWrites.length===6&&downloadCalls===0&&likeClicks===5&&document.querySelectorAll('article [data-testid="unlike"]').length===6&&buttonLayout.every(item=>item.last&&item.sameRow&&item.rightOfShare&&item.width===30&&item.height===30)&&testWrites.every((record,index)=>Object.keys(record).join(',')==='text/plain,text/html'&&record['text/plain']===expected[index]&&!/<img|<strong>|#art|#艺术/.test(record['text/html']));
-  document.body.dataset.copyResult=passed?'pass':'fail';document.getElementById('result').textContent=document.body.dataset.copyResult;
+  if (!nativeMode) await checkGifLayout();
+  document.body.dataset.copyResult=passed&&!testErrors.length?'pass':'fail';document.getElementById('result').textContent=document.body.dataset.copyResult;
 };
 </script>
-<script src="../core.js"></script><script src="../extractor.js"></script><script src="../clipboard.js"></script><script src="../content.js"></script>
+<script src="../core.js"></script><script src="../extractor.js"></script><script src="../clipboard.js"></script><script src="../media.js"></script><script src="../content.js"></script>
 </body></html>

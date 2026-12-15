@@ -754,9 +754,28 @@
     const label = task.complete.length
       ? (task.clipboardUpdated ? '再次复制图文与 GIF' : '复制图文与 GIF')
       : '复制图文与静态图';
-    if (button.textContent !== label) button.textContent = label;
+    const shortLabel = task.complete.length ? (task.clipboardUpdated ? '再次复制' : '复制 GIF') : '复制图文';
+    if (button.textContent !== shortLabel) button.textContent = shortLabel;
+    button.title = label;
+    button.setAttribute('aria-label', label);
     const gif = [...group.children].find(node => node.classList.contains('x-copy-gif-button'));
     if (gif ? button.nextElementSibling !== gif : group.firstElementChild !== button) group.insertBefore(button, gif || group.firstElementChild);
+  }
+  function actionBar(article) {
+    const actions = [...article.querySelectorAll('[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"]')]
+      .filter(node => extractor.owns(article, node));
+    for (const action of actions) {
+      const group = action.closest('[role="group"]');
+      if (group && article.contains(group) && group !== article) return group;
+    }
+    // Without a group role, require multiple independent post controls.
+    if (new Set(actions.map(action => action.dataset.testid)).size < 2) return null;
+    for (let row = actions[0].parentElement; row && row !== article; row = row.parentElement) {
+      if (actions.every(action => row.contains(action))) {
+        return row.querySelector('time, [data-testid="tweetText"], video') ? null : row;
+      }
+    }
+    return null;
   }
   function addButtons() {
     if (invalidated) return;
@@ -770,9 +789,7 @@
         if (originals.size > 150) originals.delete(originals.keys().next().value);
       }
       if (!postUrl) continue;
-      const groups = [...article.querySelectorAll('[role="group"]')].filter(node => extractor.owns(article, node));
-      const group = groups.find(node => [...node.querySelectorAll('[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"]')]
-        .some(action => extractor.owns(article, action)));
+      const group = actionBar(article);
       if (!group) continue; // Wait for X to render its actual post action bar.
       syncGifButton(article, group, postUrl);
       syncGifReady(article, group, postUrl);
@@ -809,7 +826,10 @@
     scheduled = true;
     scanTimer = setTimeout(() => { scheduled = false; addButtons(); }, 300);
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true, characterData: true,
+    attributeFilter: ['href', 'data-testid', 'role', 'poster', 'src']
+  });
   document.addEventListener('visibilitychange', () => {
     resetImageState(!document.hidden);
     if (!document.hidden) void refreshGifJobs();

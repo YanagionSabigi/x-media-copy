@@ -55,6 +55,41 @@ const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
 const photoPost = (id, extra = '') => `<article><img src="https://pbs.twimg.com/media/P${id}.jpg">${extra}${link(id)}${bar}</article>`;
 const imageResult = request => request.urls.map(url => ({ url, dataUrl: 'data:image/jpeg;base64,AAAA' }));
 
+test('X action row without a group role shows both copy actions', () => {
+  const controls = bar.replace('role="group"', '').replaceAll(/<button.*?<\/button>/g, '<div>$&</div>');
+  const setup = fixture(`<article><video></video>${link(1)}${controls}</article>`, { media: true });
+  try {
+    assert.ok(setup.document.querySelector('.actions > .x-copy-gif-button'));
+    assert.ok(setup.document.querySelector('.actions > .x-copy-post-button'));
+  } finally { setup.dom.window.close(); }
+});
+
+test('timeline with the timestamp in User-Name and no analytics link keeps both actions', async () => {
+  const url = 'https://x.com/Lilliamio_/status/2132760394171326853';
+  const setup = fixture(`<article data-testid="tweet">
+    <div data-testid="User-Name"><a href="/Lilliamio_">Lilliamio</a><a role="link" href="${url}"><time>5小时</time></a></div>
+    <div data-testid="tweetText">#art</div>
+    <video poster="https://pbs.twimg.com/tweet_video_thumb/ABC.jpg"></video>${bar}
+  </article>`, { media: true, message: () => [] });
+  try {
+    assert.ok(setup.document.querySelector('.actions .x-copy-gif-button'));
+    setup.document.querySelector('.actions .x-copy-post-button').click();
+    await tick(20);
+    assert.equal(setup.writes[0]?.plain, url);
+  } finally { setup.dom.window.close(); }
+});
+
+test('timeline actions appear when X fills in a timestamp href after mounting', async () => {
+  const setup = fixture(`<article><a><time>now</time></a><video></video>${bar}</article>`, { media: true });
+  try {
+    assert.equal(setup.document.querySelector('.x-copy-post-button'), null);
+    setup.document.querySelector('a').href = '/a/status/123';
+    await tick(450);
+    assert.equal(setup.document.querySelectorAll('.actions .x-copy-gif-button').length, 1);
+    assert.equal(setup.document.querySelectorAll('.actions .x-copy-post-button').length, 1);
+  } finally { setup.dom.window.close(); }
+});
+
 test('GIF button copies text, likes the post and downloads one slim GIF', async () => {
   const calls = [];
   const setup = fixture(`<article><div data-testid="tweetText">Original #art</div><div data-testid="tweetText">译文 #艺术</div><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, { media: true, message: request => { assert.ok(setup.writes.length > 0); calls.push(request); return [{ status: 'queued' }]; } });
@@ -114,7 +149,9 @@ test('GIF download automatically adds its local file reference to the original c
       await tick(30);
       assert.equal(setup.writes.length, clipboardChanged ? 1 : 2);
       const button = setup.document.querySelector('.x-copy-gif-ready');
-      assert.equal(button?.textContent, clipboardChanged ? '复制图文与 GIF' : '再次复制图文与 GIF');
+      assert.equal(button?.textContent, clipboardChanged ? '复制 GIF' : '再次复制');
+      assert.equal(button.title, clipboardChanged ? '复制图文与 GIF' : '再次复制图文与 GIF');
+      assert.equal(button.getAttribute('aria-label'), button.title);
       if (clipboardChanged) { button.click(); await tick(30); }
       assert.match(setup.writes[1].html, /^<div>&nbsp;<img src="file:\/\/\/C:\/Downloads\/X\/1\.gif"/);
     } finally { setup.dom.window.close(); }
@@ -208,7 +245,7 @@ test('GIF completion preserves a newer clipboard copy until the user clicks the 
     assert.equal(setup.writes.length, 2);
     assert.match(setup.writes[1].plain, /New clipboard text/);
     const ready = setup.document.querySelector('.x-copy-gif-ready');
-    assert.equal(ready?.textContent, '复制图文与 GIF');
+    assert.equal(ready?.textContent, '复制 GIF');
     ready.click(); await tick(30);
     assert.equal(setup.writes.length, 3);
     assert.match(setup.writes[2].html, /<img[^>]+file:\/\/\/C:\/Downloads\/X\/1\.gif/);

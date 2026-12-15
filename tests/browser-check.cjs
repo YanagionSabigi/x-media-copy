@@ -2,7 +2,7 @@
 const {spawn}=require('node:child_process');
 const fs=require('node:fs/promises'),http=require('node:http'),path=require('node:path'),os=require('node:os');
 const root=path.resolve(__dirname,'..'),nativeMode=process.argv.includes('--native');
-const allowed=new Set(['/tests/browser-fixture.html','/core.js','/extractor.js','/clipboard.js','/content.js','/content.css']);
+const allowed=new Set(['/tests/browser-fixture.html','/core.js','/extractor.js','/clipboard.js','/media.js','/content.js','/content.css']);
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');if(!allowed.has(url.pathname)){res.writeHead(404);res.end();return;}
   res.setHeader('Content-Type',url.pathname.endsWith('.html')?'text/html; charset=utf-8':url.pathname.endsWith('.css')?'text/css':'application/javascript; charset=utf-8');

@@ -5,10 +5,13 @@
     original: /^(?:show|view|see) original$|^(?:显示|查看|顯示|查看)原文$|^原文を表示$|^원문 보기$/i,
     translation: /^(?:(?:show|view|see) translation|translate (?:post|tweet))$|^(?:显示|查看|顯示|翻译|翻譯)(?:翻译|翻譯|帖子|推文|貼文)$|^翻訳(?:する|を表示)$|^게시물 번역$/i
   };
-  const excluded = '[data-testid="card.wrapper"], [data-testid="quoteTweet"], [data-testid="User-Name"], [data-testid="socialContext"], [data-testid="birdwatch-pivot"], [data-x-copy-ui]';
+  const excluded = '[data-testid="card.wrapper"], [data-testid="quoteTweet"], [data-testid="socialContext"], [data-testid="birdwatch-pivot"], [data-x-copy-ui]';
   const metadata = /^(?:translated (?:by|from)|translation by|翻译自|翻譯自|由.{0,30}翻[译譯]|grok\s*(?:翻译|翻譯)|(?:翻译|翻譯)(?:由|提供)|正在翻译|翻译中|translating|loading)/i;
 
   function owns(article, node) {
+    return !node.closest('[data-testid="User-Name"]') && belongsToPost(article, node);
+  }
+  function belongsToPost(article, node) {
     if (node.closest("article") !== article || node.closest(excluded)) return false;
     // X may render a quoted post as a nested post container instead of a card.
     const nested = node.closest('[data-testid="tweet"]');
@@ -118,9 +121,21 @@
     });
   }
   function postUrl(article) {
-    const links = [...article.querySelectorAll('a[href*="/status/"]')].filter(node => owns(article, node));
-    const link = links.find(node => node.querySelector("time")) || links.find(node => !/\/photo\/|\/video\//.test(node.href)) || links[0];
-    return core.canonicalPostUrl(link?.getAttribute("href") || "");
+    // The timeline may expose the only permalink in the author header.
+    // Allow its timestamp here without treating author names as post text.
+    let fallback = '', media = '';
+    for (const link of article.querySelectorAll('a[href*="/status/"]')) {
+      if (link.closest('[data-testid="tweetText"]') || !belongsToPost(article, link)) continue;
+      const url = core.canonicalPostUrl(link.getAttribute('href'));
+      if (!url) continue;
+      const header = link.closest('[data-testid="User-Name"]');
+      if (header && header !== article.querySelector('[data-testid="User-Name"]')) continue;
+      if (link.querySelector('time')) return url;
+      if (header) continue;
+      if (/\/photo\/|\/video\//.test(link.href)) media ||= url;
+      else fallback ||= url;
+    }
+    return fallback || media;
   }
 
   function findTranslation(state, original) {
