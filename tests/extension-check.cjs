@@ -368,12 +368,12 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       await evaluateOn(fixture, 'document.querySelector("#photo .x-copy-post-button").click()');
       await waitFor(() => evaluateOn(fixture, 'document.querySelector("#photo [data-testid=unlike]")!==null'));
       const clipboard = await evaluateOn(fixture, `(async()=>{const items=await navigator.clipboard.read();const text=await(await items[0].getType('text/plain')).text(),html=await(await items[0].getType('text/html')).text();const doc=new DOMParser().parseFromString(html,'text/html');const images=[...doc.querySelectorAll('img')];const src=images[0]?.src;if(!src)throw new Error('No embedded original photo');const bmp=await createImageBitmap(await(await fetch(src)).blob());const last=images.at(-1),link=doc.querySelector('a');const compact=images[0].previousSibling?.nodeName==='BR'&&images[0].previousSibling.previousSibling?.nodeName!=='BR'&&images.every((image,index)=>!index||images[index-1].nextElementSibling===image)&&last.nextElementSibling?.tagName==='BR'&&last.nextElementSibling.nextElementSibling===link;return{text,types:items[0].types,width:bmp.width,height:bmp.height,images:images.length,compact,bytesUnchanged:images.every(image=>image.src.split(',')[1]===${JSON.stringify(photoBase64)})};})()`);
-      if (clipboard.width !== 2048 || clipboard.height !== 1024 || clipboard.text.replace(/\r\n?/g,'\n') !== 'Original\n\n中文译文\nhttps://x.com/qa/status/101') throw new Error('Original photo or text layout verification failed: ' + JSON.stringify(clipboard));
+      if (clipboard.width !== 2048 || clipboard.height !== 1024 || clipboard.text.replace(/\r\n?/g,'\n') !== '中文译文\n\nOriginal\nhttps://x.com/qa/status/101') throw new Error('Original photo or text layout verification failed: ' + JSON.stringify(clipboard));
       if (clipboard.images!==3 || !clipboard.compact || !clipboard.bytesUnchanged) throw new Error('Multi-photo spacing or original bytes changed: '+JSON.stringify(clipboard));
       await evaluateOn(fixture, 'document.querySelector("#photo .x-copy-post-button").dispatchEvent(new MouseEvent("click",{altKey:true,bubbles:true}))');
       await waitFor(() => evaluateOn(fixture, '!document.querySelector("#photo .x-copy-post-button").disabled'));
       const originalOnly = await evaluateOn(fixture, `(async()=>{const [item]=await navigator.clipboard.read();const text=await(await item.getType('text/plain')).text(),html=await(await item.getType('text/html')).text();const doc=new DOMParser().parseFromString(html,'text/html');return{text,images:doc.querySelectorAll('img').length,noDialog:!document.querySelector('[role=dialog]'),bytesUnchanged:[...doc.querySelectorAll('img')].every(image=>image.src.split(',')[1]===${JSON.stringify(photoBase64)})};})()`);
-      if (originalOnly.text.replace(/\r\n?/g,'\n') !== 'Original\n\n中文译文\nhttps://x.com/qa/status/101' || originalOnly.images !== 0 || !originalOnly.noDialog) throw new Error('Alt text-only copy failed: '+JSON.stringify(originalOnly));
+      if (originalOnly.text.replace(/\r\n?/g,'\n') !== '中文译文\n\nOriginal\nhttps://x.com/qa/status/101' || originalOnly.images !== 0 || !originalOnly.noDialog) throw new Error('Alt text-only copy failed: '+JSON.stringify(originalOnly));
       await evaluateOn(fixture, 'document.querySelector("#photo .x-copy-post-button").dispatchEvent(new MouseEvent("click",{shiftKey:true,bubbles:true}))');
       await waitFor(() => evaluateOn(fixture, '!document.querySelector("#photo .x-copy-post-button").disabled'));
       const mergedCopy = await evaluateOn(fixture, `(async()=>{const [item]=await navigator.clipboard.read({unsanitized:['text/html']});const text=await(await item.getType('text/plain')).text(),html=await(await item.getType('text/html')).text();const images=[...new DOMParser().parseFromString(html,'text/html').querySelectorAll('img')];return {text,types:item.types,images:images.length,src:images[0]?.getAttribute('src'),noDialog:!document.querySelector('[role=dialog]')};})()`);
@@ -381,7 +381,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       const mergedBytes = await fs.readFile(require('node:url').fileURLToPath(mergedCopy.src));
       Object.assign(mergedCopy,{width:mergedBytes.readUInt32BE(16),height:mergedBytes.readUInt32BE(20),png:mergedBytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))});
       delete mergedCopy.src;
-      if (mergedCopy.text.replace(/\r\n?/g,'\n') !== 'Original\n\n中文译文\nhttps://x.com/qa/status/101' || mergedCopy.images !== 1 || mergedCopy.width * mergedCopy.height !== 3 * 2048 * 1024 || mergedCopy.types.includes('image/png') || !mergedCopy.png || !mergedCopy.noDialog) throw new Error('Shift merged clipboard failed: ' + JSON.stringify(mergedCopy));
+      if (mergedCopy.text.replace(/\r\n?/g,'\n') !== '中文译文\n\nOriginal\nhttps://x.com/qa/status/101' || mergedCopy.images !== 1 || mergedCopy.width * mergedCopy.height !== 3 * 2048 * 1024 || mergedCopy.types.includes('image/png') || !mergedCopy.png || !mergedCopy.noDialog) throw new Error('Shift merged clipboard failed: ' + JSON.stringify(mergedCopy));
       await evaluateOn(fixture, 'document.querySelector("#photo .x-copy-post-button").dispatchEvent(new MouseEvent("click",{shiftKey:true,altKey:true,bubbles:true}))');
       await waitFor(() => evaluateOn(fixture, '!document.querySelector("#photo .x-copy-post-button").disabled'));
       const mergedOriginal = await evaluateOn(fixture, `(async()=>{const [item]=await navigator.clipboard.read();return{text:await(await item.getType('text/plain')).text(),nativePng:item.types.includes('image/png'),images:new DOMParser().parseFromString(await(await item.getType('text/html')).text(),'text/html').querySelectorAll('img').length};})()`);
@@ -440,7 +440,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         const value = await evaluateOn(fixture, readGifClipboard);
         return value.images === 1 ? value : null;
       });
-      if (gifClipboard.text.replace(/\r\n?/g,'\n') !== 'Ordinary video\n\n视频译文\nhttps://x.com/qa/status/303' ||
+      if (gifClipboard.text.replace(/\r\n?/g,'\n') !== '视频译文\n\nOrdinary video\nhttps://x.com/qa/status/303' ||
           !gifClipboard.mediaBeforeLink || !gifClipboard.src?.startsWith('file:///')) throw new Error('Automatic GIF clipboard layout failed');
       const [gifDownload] = await evaluateOn(swTab, `chrome.downloads.search({id:${videoGif.downloadId}})`);
       const gifBytes = await fs.readFile(require('node:url').fileURLToPath(gifClipboard.src));
@@ -502,7 +502,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
       }, 30000);
       const [mp4Download] = await evaluateOn(swTab, `chrome.downloads.search({id:${videoMp4.downloadId}})`);
       const ordinaryVideoCopy = await evaluateOn(fixture, 'navigator.clipboard.readText()');
-      if (ordinaryVideoCopy.replace(/\r\n?/g,'\n') !== 'Ordinary video\n\n视频译文\nhttps://x.com/qa/status/303') throw new Error('GIF spacing leaked into ordinary copy');
+      if (ordinaryVideoCopy.replace(/\r\n?/g,'\n') !== '视频译文\n\nOrdinary video\nhttps://x.com/qa/status/303') throw new Error('GIF spacing leaked into ordinary copy');
       // Native browser downloads are outside the page/worker Fetch fixtures.
       // Assert the original URL reaches Chrome, rather than requiring the
       // synthetic X URL to exist on the public server.

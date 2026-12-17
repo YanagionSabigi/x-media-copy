@@ -26,7 +26,7 @@ test("writes just one text record with filtered source, translation and clean li
   assert.equal(writes[0].length, 1);
   const formats = writes[0][0].formats;
   assert.deepEqual(Object.keys(formats), ["text/plain", "text/html"]);
-  assert.equal(await formats["text/plain"].text(), "Original\n\n译文\nhttps://x.com/a/status/123");
+  assert.equal(await formats["text/plain"].text(), "译文\n\nOriginal\nhttps://x.com/a/status/123");
   assert.doesNotMatch(await formats["text/html"].text(), /<img|<strong>|#art|#艺术/);
 });
 
@@ -49,7 +49,7 @@ test('merged PNG stays byte-identical in mixed HTML without a competing native i
   await sandbox.XCopyClipboard.writeText({ original: '🐺', translation: '测试译文', postUrl: 'https://x.com/LitFor20_/status/2113041098461339954', images: [image], mergedImage: image });
   const formats=writes[0][0].formats;
   assert.deepEqual(Object.keys(formats), ['text/plain','text/html']);
-  assert.equal(await formats['text/plain'].text(),'🐺\n\n测试译文\nhttps://x.com/LitFor20_/status/2113041098461339954');
+  assert.equal(await formats['text/plain'].text(),'测试译文\n\n🐺\nhttps://x.com/LitFor20_/status/2113041098461339954');
   assert.match(await formats['text/html'].text(),/data:image\/png;base64,iVBORw0KGgo=/);
   assert.equal((await formats['text/html'].text()).match(/<img /g).length,1);
 });
@@ -255,6 +255,6 @@ test('profile copy writes the author block and images as mixed HTML and text', a
   assert.equal(writes.length, 1);
   const formats = writes[0][0].formats;
   assert.deepEqual(Object.keys(formats), ['text/plain', 'text/html']);
-  assert.equal(await formats['text/plain'].text(), 'rabi\n@rabiadraw\n\nBio\n\n介绍\n\nhttps://x.com/rabiadraw');
+  assert.equal(await formats['text/plain'].text(), 'rabi\n@rabiadraw\n\n介绍\n\nBio\n\nhttps://x.com/rabiadraw');
   assert.match(await formats['text/html'].text(), /<img[^>]+data:image\/png;base64,AAAA/);
 });

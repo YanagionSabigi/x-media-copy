@@ -109,8 +109,8 @@ test('GIF button copies text, likes the post and downloads one slim GIF', async 
     assert.equal(requests[0].media.length, 1);
     assert.equal(requests[0].media[0].type, 'video');
     assert.equal(setup.writes.length, 1); assert.equal(setup.likes.length, 1);
-    assert.equal(setup.writes[0].plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
-    assert.match(setup.writes[0].html, /译文<br><a /);
+    assert.equal(setup.writes[0].plain, '译文\n\nOriginal\nhttps://x.com/a/status/1');
+    assert.match(setup.writes[0].html, /译文<br><br>Original<br><a /);
     assert.doesNotMatch(setup.writes[0].html, /<img/);
     assert.equal(button.disabled, false);
     // Alt selects the source recipe, preserving translation and the existing like.
@@ -124,7 +124,7 @@ test('GIF button copies text, likes the post and downloads one slim GIF', async 
     setup.document.querySelector('.x-copy-post-button').click(); await tick(20);
     assert.equal(calls.filter(request => request.type === 'downloadMedia').at(-1).format, undefined);
     assert.equal(setup.writes.length, 3);
-    assert.equal(setup.writes[2].plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
+    assert.equal(setup.writes[2].plain, '译文\n\nOriginal\nhttps://x.com/a/status/1');
   } finally { setup.dom.window.close(); }
 });
 
@@ -216,7 +216,7 @@ test('Shift click on GIF starts the compact mode without changing text copy', as
     button.dispatchEvent(new setup.dom.window.MouseEvent('click', { shiftKey: true }));
     await tick(40);
     assert.equal(requests[0]?.gifMode, 'compact');
-    assert.equal(setup.writes[0]?.plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
+    assert.equal(setup.writes[0]?.plain, '译文\n\nOriginal\nhttps://x.com/a/status/1');
     assert.equal(setup.likes.length, 1);
   } finally { setup.dom.window.close(); }
 });
@@ -249,7 +249,7 @@ test('GIF completion preserves a newer clipboard copy until the user clicks the 
     ready.click(); await tick(30);
     assert.equal(setup.writes.length, 3);
     assert.match(setup.writes[2].html, /<img[^>]+file:\/\/\/C:\/Downloads\/X\/1\.gif/);
-    assert.equal(setup.writes[2].plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
+    assert.equal(setup.writes[2].plain, '译文\n\nOriginal\nhttps://x.com/a/status/1');
   } finally { setup.dom.window.close(); }
 });
 
@@ -761,9 +761,9 @@ test("quote cards copy this post's text and translation, never the quoted post",
     document.querySelector('.x-copy-post-button').click();
     await tick(0);
     assert.equal(writes.length, 1);
-    assert.equal(writes[0].plain, `चूहे को हाथ का अहसास अच्छा लगता है।
+    assert.equal(writes[0].plain, `老鼠喜欢手的触感。
 
-老鼠喜欢手的触感。
+चूहे को हाथ का अहसास अच्छा लगता है।
 https://x.com/a/status/1`);
     assert.doesNotMatch(writes[0].plain, /kelapa|好想喝嫩椰子/);
     assert.equal(document.querySelectorAll('.x-copy-post-button').length, 1);
@@ -775,7 +775,7 @@ test("expanded translations also have hashtags filtered and keep the requested s
   try {
     document.querySelector('.x-copy-post-button').click();
     await tick(0);
-    assert.equal(writes[0].plain, 'Original\n\n译文\nhttps://x.com/a/status/1');
+    assert.equal(writes[0].plain, '译文\n\nOriginal\nhttps://x.com/a/status/1');
   } finally { dom.window.close(); }
 });
 
@@ -924,8 +924,8 @@ test('Alt copies only original, translation and source without images or media d
     assert.equal(calls.some(request => request.type === 'downloadMedia'), false);
     assert.equal(writes.length, 1);
     assert.doesNotMatch(writes[0].html, /<img/);
-    assert.equal(writes[0].plain, 'Source\n\n中文译文\nhttps://x.com/a/status/1');
-    assert.match(writes[0].html, /中文译文/);
+    assert.equal(writes[0].plain, '中文译文\n\nSource\nhttps://x.com/a/status/1');
+    assert.match(writes[0].html, /中文译文<br><br>Source<br><a /);
     assert.equal(likes.length, 1);
   } finally { dom.window.close(); }
 });
@@ -992,7 +992,7 @@ test('Shift copies text and translation with only the merged photo, then likes',
     assert.equal(setup.writes.length, 1);
     assert.equal((setup.writes[0].html.match(/<img /g) || []).length, 1);
     assert.match(setup.writes[0].html, /file:\/\/\/C:\/Downloads\/X\/clipboard\/1.png/);
-    assert.equal(setup.writes[0].plain, 'Source\n\n译文\nhttps://x.com/a/status/1');
+    assert.equal(setup.writes[0].plain, '译文\n\nSource\nhttps://x.com/a/status/1');
     assert.equal(setup.likes.length, 1);
     assert.equal(requests.some(request => request.type === 'downloadMedia'), false);
   } finally { setup.dom.window.close(); }
@@ -1078,8 +1078,8 @@ test('Alt+Shift merges while omitting translation; ordinary keeps photos and Alt
     }
     assert.deepEqual(setup.writes.map(write => (write.html.match(/<img /g) || []).length), [1, 2, 0]);
     assert.equal(setup.writes[0].plain, 'Source\nhttps://x.com/a/status/1');
-    assert.equal(setup.writes[1].plain, 'Source\n\n译文\nhttps://x.com/a/status/1');
-    assert.equal(setup.writes[2].plain, 'Source\n\n译文\nhttps://x.com/a/status/1');
+    assert.equal(setup.writes[1].plain, '译文\n\nSource\nhttps://x.com/a/status/1');
+    assert.equal(setup.writes[2].plain, '译文\n\nSource\nhttps://x.com/a/status/1');
     assert.equal(setup.likes.length, 1);
   } finally { setup.dom.window.close(); }
 });

@@ -167,7 +167,7 @@ test("copy writes the author block and the selected originals in order", async (
     setup.copyButton().click();
     await until(() => setup.writes.length || setup.document.querySelector(".x-copy-toast-error"));
     assert.equal(setup.writes.length, 1);
-    assert.equal(setup.writes[0].plain, "rabi 🌸\n@rabiadraw\n\nI draw whatever I like at the moment. NO A*I.\n\n我画当下喜欢的任何东西。不用AI。\n\nhttps://x.com/rabiadraw");
+    assert.equal(setup.writes[0].plain, "rabi 🌸\n@rabiadraw\n\n我画当下喜欢的任何东西。不用AI。\n\nI draw whatever I like at the moment. NO A*I.\n\nhttps://x.com/rabiadraw");
     assert.equal((setup.writes[0].html.match(/<img/g) || []).length, 5);
     assert.ok(setup.writes[0].html.indexOf("A2") < setup.writes[0].html.indexOf("B"), "images keep selection order");
     assert.match(setup.writes[0].html, /https:\/\/x\.com\/rabiadraw/);

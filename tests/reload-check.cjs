@@ -74,7 +74,7 @@ async function evaluate(session, expression) {
     await evaluate(page, 'document.querySelector("article img").remove();document.querySelector(".x-copy-post-button").click()');
     await waitFor(() => evaluate(page, '!!document.querySelector("[data-testid=unlike]")'));
     const text = await evaluate(page, 'navigator.clipboard.readText()');
-    if (text.replace(/\r\n?/g, '\n') !== 'Original\n\n中文译文\nhttps://x.com/qa/status/1') throw new Error('Fresh copy failed: ' + text);
+    if (text.replace(/\r\n?/g, '\n') !== '中文译文\n\nOriginal\nhttps://x.com/qa/status/1') throw new Error('Fresh copy failed: ' + text);
     console.log(JSON.stringify({ reloadRecovered: true, stale, text, buttons: await evaluate(page, 'document.querySelectorAll(".x-copy-post-button").length') }));
   }
   await control.call('Browser.close');

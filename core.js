@@ -87,18 +87,11 @@
   }
 
   function buildClipboardPayload({ original, translation, postUrl, images = [], gifFileUrls = [], mergedImage = null, mergedImageFileUrl = '' }) {
-    original = stripHashtags(original);
-    translation = stripHashtags(translation);
+    const sections = [translation, original].map(stripHashtags).filter(Boolean);
     postUrl = canonicalPostUrl(postUrl);
-    const sections = [];
-    if (original) sections.push(original);
-    if (translation) sections.push(translation);
     const text = sections.join("\n\n");
     const plain = [text, postUrl].filter(Boolean).join('\n');
 
-    const htmlSections = [];
-    if (original) htmlSections.push(htmlText(original));
-    if (translation) htmlSections.push(htmlText(translation));
     let imageHtml = '', localSource = '', hasStaticImage = false;
     if (mergedImageFileUrl) {
       try {
@@ -122,7 +115,7 @@
       if (!local) throw new Error('GIF 的本地文件引用无效');
       gifHtml += `<img src="${escapeHtml(local)}" alt="" style="max-width:100%;height:auto;vertical-align:bottom">`;
     }
-    const body = htmlSections.join('<br><br>');
+    const body = sections.map(htmlText).join('<br><br>');
     const link = postUrl ? `<a href="${escapeHtml(postUrl)}">${escapeHtml(postUrl)}</a>` : '';
     const content = [body, imageHtml, gifHtml].filter(Boolean).join('<br>');
     // Keep the single leading space visible when a chat pastes a GIF-only record.
@@ -130,14 +123,13 @@
     return { plain, html: `<div>${prefix}${[content, link].filter(Boolean).join('<br>')}</div>` };
   }
 
-  // A profile media batch: author block, bio, its translation, the profile
+  // A profile media batch: author block, translated bio, original bio, profile
   // link, then the selected originals in the order they were chosen.
   function buildProfilePayload({ name, handle, bio, bioTranslation, profileUrl, images = [] }) {
     const head = [cleanText(name), cleanText(handle)].filter(Boolean).join("\n");
-    const original = cleanText(bio);
-    const translated = cleanText(bioTranslation);
+    const sections = [head, cleanText(bioTranslation), cleanText(bio)].filter(Boolean);
     const url = canonicalProfileUrl(profileUrl);
-    const plain = [head, original, translated, url].filter(Boolean).join("\n\n");
+    const plain = [...sections, url].filter(Boolean).join("\n\n");
     let imageHtml = '';
     for (const item of images) {
       const local = item?.fileUrl ? fileImageUrl(item.fileUrl) : '';
@@ -146,7 +138,7 @@
         imageHtml += `<img src="${escapeHtml(local || item.dataUrl)}" alt="" style="max-width:100%;height:auto;vertical-align:bottom">`;
       }
     }
-    const body = [head, original, translated].filter(Boolean).map(htmlText).join('<br><br>');
+    const body = sections.map(htmlText).join('<br><br>');
     const link = url ? `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>` : '';
     // The profile link reads as the source line; the images follow it.
     return { plain, html: `<div>${[body, link, imageHtml].filter(Boolean).join('<br><br>')}</div>` };

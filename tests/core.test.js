@@ -5,7 +5,7 @@ const core = require("../core.js");
 test('merged HTML references the staged local PNG once and retains prose and source', () => {
   const image={dataUrl:'data:image/png;base64,AAAA'};
   const result=core.buildClipboardPayload({original:'Source',translation:'译文',postUrl:'https://x.com/a/status/1',images:[image],mergedImage:image,mergedImageFileUrl:'file:///C:/Downloads/X/clipboard/1.png'});
-  assert.equal(result.plain,'Source\n\n译文\nhttps://x.com/a/status/1');
+  assert.equal(result.plain,'译文\n\nSource\nhttps://x.com/a/status/1');
   assert.match(result.html,/src="file:\/\/\/C:\/Downloads\/X\/clipboard\/1.png"/);
   assert.doesNotMatch(result.html,/base64/);assert.match(result.html,/译文.*<img.*https:\/\/x.com\/a\/status\/1/);
   assert.ok(result.html.length<1000);
@@ -92,15 +92,15 @@ test('GIF files are referenced by local path directly before the source', () => 
   assert.throws(() => core.buildClipboardPayload({ gifFileUrls: 'file:///C:/a.gif' }), /GIF 文件列表/);
 });
 
-test("clipboard output contains source text, translation, links and escaped HTML", () => {
+test("clipboard output contains translation, source text, links and escaped HTML", () => {
   const result = core.buildClipboardPayload({
     original: "Hello <world>",
     translation: "你好 & 世界",
     postUrl: "https://x.com/a/status/123"
   });
-  assert.equal(result.plain, "Hello <world>\n\n你好 & 世界\nhttps://x.com/a/status/123");
+  assert.equal(result.plain, "你好 & 世界\n\nHello <world>\nhttps://x.com/a/status/123");
   assert.doesNotMatch(result.html, /<strong>|X \/ Grok 译文|原文|原帖/);
-  assert.match(result.html, /Hello &lt;world&gt;<br><br>你好 &amp; 世界<br><a /);
+  assert.match(result.html, /你好 &amp; 世界<br><br>Hello &lt;world&gt;<br><a /);
   assert.match(result.html, /Hello &lt;world&gt;/);
   assert.match(result.html, /你好 &amp; 世界/);
   assert.doesNotMatch(result.html, /<img|data:image/);
@@ -140,7 +140,7 @@ test("omits missing sections without labels or extra blank lines in either forma
     translation: "你好 #艺术 #café #e\u0301\n第二行\n\n#2026 #tag_name",
     postUrl: "https://x.com/a/status/123?s=20"
   });
-  assert.equal(result.plain, "Hello\nSecond line\n\n你好\n第二行\nhttps://x.com/a/status/123");
+  assert.equal(result.plain, "你好\n第二行\n\nHello\nSecond line\nhttps://x.com/a/status/123");
   assert.doesNotMatch(result.html, /#|＃/);
 });
 
@@ -158,7 +158,7 @@ test('cleans punctuated hashtags and empty wrappers without consuming sentence p
 
 test('HTML embeds original bytes before the source link without changing plain text', () => {
   const result = core.buildClipboardPayload({ original: 'Source', translation: '译文', postUrl: 'https://x.com/a/status/1', images: [{ dataUrl: 'data:image/png;base64,AAAA', width: 2048, height: 1024 }] });
-  assert.equal(result.plain, 'Source\n\n译文\nhttps://x.com/a/status/1');
+  assert.equal(result.plain, '译文\n\nSource\nhttps://x.com/a/status/1');
   assert.match(result.html, /译文[\s\S]*<img[^>]+data:image\/png;base64,AAAA[\s\S]*https:\/\/x.com\/a\/status\/1/);
   assert.doesNotMatch(result.html, /width="1600"/);
 });
@@ -166,14 +166,14 @@ test('HTML embeds original bytes before the source link without changing plain t
 test('compact layout has one blank line only between languages and no breaks between images', () => {
   const images = ['AAAA','BBBB','CCCC'].map(value => ({ dataUrl: `data:image/png;base64,${value}` }));
   const result = core.buildClipboardPayload({ original: 'Source', translation: '中文', postUrl: 'https://x.com/a/status/1?s=20', images });
-  assert.equal(result.plain, 'Source\n\n中文\nhttps://x.com/a/status/1');
-  assert.match(result.html, /^<div>Source<br><br>中文<br><img/);
+  assert.equal(result.plain, '中文\n\nSource\nhttps://x.com/a/status/1');
+  assert.match(result.html, /^<div>中文<br><br>Source<br><img/);
   assert.equal((result.html.match(/<img/g)||[]).length, 3);
   assert.match(result.html, /><img[^>]+BBBB[^>]*><img[^>]+CCCC[^>]*><br><a /);
-  assert.doesNotMatch(result.html, /<img[^>]*><br>(?:<br>)?<img|中文<br><br>|<br><br><a /);
+  assert.doesNotMatch(result.html, /<img[^>]*><br>(?:<br>)?<img|Source<br><br>|<br><br><a /);
 });
 
-test('profile payload lists the author block, bio, translation, page link and images', () => {
+test('profile payload lists the author block, translation, bio, page link and images', () => {
   const images = ['AAAA', 'BBBB'].map(value => ({ dataUrl: `data:image/jpeg;base64,${value}` }));
   const result = core.buildProfilePayload({
     name: 'rabi 🌸', handle: '@rabiadraw',
@@ -181,9 +181,9 @@ test('profile payload lists the author block, bio, translation, page link and im
     bioTranslation: '我画当下喜欢的任何东西。不用AI。',
     profileUrl: 'https://x.com/rabiadraw?ref=profile', images
   });
-  assert.equal(result.plain, 'rabi 🌸\n@rabiadraw\n\nI draw whatever I like at the moment. NO A*I.\n\n我画当下喜欢的任何东西。不用AI。\n\nhttps://x.com/rabiadraw');
-  assert.match(result.html, /^<div>rabi 🌸<br>@rabiadraw<br><br>I draw whatever I like at the moment\. NO A\*I\.<br><br>我画当下喜欢的任何东西。不用AI。/);
-  assert.match(result.html, /不用AI。<br><br><a href="https:\/\/x\.com\/rabiadraw">/);
+  assert.equal(result.plain, 'rabi 🌸\n@rabiadraw\n\n我画当下喜欢的任何东西。不用AI。\n\nI draw whatever I like at the moment. NO A*I.\n\nhttps://x.com/rabiadraw');
+  assert.match(result.html, /^<div>rabi 🌸<br>@rabiadraw<br><br>我画当下喜欢的任何东西。不用AI。<br><br>I draw whatever I like at the moment\. NO A\*I\./);
+  assert.match(result.html, /NO A\*I\.<br><br><a href="https:\/\/x\.com\/rabiadraw">/);
   assert.ok(result.html.indexOf('<a href="https://x.com/rabiadraw">') < result.html.indexOf('<img'), 'the profile link precedes the images');
   assert.equal((result.html.match(/<img/g) || []).length, 2);
 });

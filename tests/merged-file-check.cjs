@@ -84,7 +84,7 @@ async function pixelSignature(session, bytes) {
       return value.src&&require('node:url').fileURLToPath(value.src)===download.filename?value:null;
     });
     if(clipboard.images!==1||!clipboard.src?.startsWith('file:///')||clipboard.types.includes('image/png')||!clipboard.liked||clipboard.link!=='https://x.com/qa/status/2119234009901543927')throw new Error('Invalid mixed file clipboard: '+JSON.stringify(clipboard));
-    const expectedText=originalOnly?'Original\nhttps://x.com/qa/status/2119234009901543927':'Original\n\n译文\nhttps://x.com/qa/status/2119234009901543927';
+    const expectedText=originalOnly?'Original\nhttps://x.com/qa/status/2119234009901543927':'译文\n\nOriginal\nhttps://x.com/qa/status/2119234009901543927';
     if(clipboard.text!==expectedText)throw new Error('Text or source lost');
     generated.push(fileURLToPath(clipboard.src));
     const bytes=await fs.readFile(generated.at(-1));

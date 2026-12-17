@@ -83,7 +83,7 @@ let browser, socket;
     if (png.width !== 300 || png.height !== 180) throw new Error('Chat image dimensions changed');
     png.close();
     const plain = (await(await item.getType('text/plain')).text()).split(String.fromCharCode(13)).join('');
-    if (plain !== ['Original','','译文','https://x.com/a/status/123'].join(String.fromCharCode(10))) throw new Error('Merged copy lost text or source');
+    if (plain !== ['译文','','Original','https://x.com/a/status/123'].join(String.fromCharCode(10))) throw new Error('Merged copy lost text or source');
     return {cases:reports,corruptInputRejected:rejected,mixedClipboard:{types:item.types,images:1,pngSize:[300,180],textAndSource:true}};
   })()`);
   console.log(JSON.stringify(result, null, 2));

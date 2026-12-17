@@ -618,10 +618,10 @@
       status = "unconfirmed";
     }
     const message = {
-      liked: data.textOnly ? '已复制原文、译文和出处链接，并已点赞（未触发媒体下载）' : '已复制贴文和出处链接，并已点赞',
-      "already-liked": data.textOnly ? '已复制原文、译文和出处链接（该帖已点赞；未触发媒体下载）' : '已复制贴文和出处链接（该帖已点赞）',
-      unavailable: data.textOnly ? '已复制原文、译文和出处链接；未找到可用的点赞按钮（未触发媒体下载）' : '已复制贴文和出处链接；未找到可用的点赞按钮',
-      unconfirmed: data.textOnly ? '已复制原文、译文和出处链接；未能确认点赞，请检查页面（未触发媒体下载）' : '已复制贴文和出处链接；未能确认点赞，请检查页面'
+      liked: data.textOnly ? '已复制译文、原文和出处链接，并已点赞（未触发媒体下载）' : '已复制贴文和出处链接，并已点赞',
+      "already-liked": data.textOnly ? '已复制译文、原文和出处链接（该帖已点赞；未触发媒体下载）' : '已复制贴文和出处链接（该帖已点赞）',
+      unavailable: data.textOnly ? '已复制译文、原文和出处链接；未找到可用的点赞按钮（未触发媒体下载）' : '已复制贴文和出处链接；未找到可用的点赞按钮',
+      unconfirmed: data.textOnly ? '已复制译文、原文和出处链接；未能确认点赞，请检查页面（未触发媒体下载）' : '已复制贴文和出处链接；未能确认点赞，请检查页面'
     }[status];
     if (task?.ready === undefined) reportStatus(message + (imageCount ? (merging ? '（含 1 张合成图）' : `（含 ${imageCount} 张原图）`) : ''), status === "unavailable" || status === "unconfirmed");
     await reportDownloads(message);
@@ -696,7 +696,7 @@
           liked: '已点赞', 'already-liked': '该帖已点赞',
           unavailable: '未找到可用的点赞按钮', unconfirmed: '未能确认点赞，请检查页面'
         }[status];
-        const message = `已复制贴文、译文和出处链接（${likeText}）`;
+        const message = `已复制译文、原文和出处链接（${likeText}）`;
         try {
           const jobs = await downloadPromise;
           if (task.ready !== undefined) return;
@@ -802,8 +802,8 @@
       button.type = "button";
       button.dataset.xCopyUi = "true";
       button.className = "x-copy-post-button";
-      button.setAttribute("aria-label", "复制按钮：点击复制图文并自动点赞；Alt+点击只复制原文、译文和出处，不下载媒体；Shift+点击合图");
-      button.title = "点击：复制原文、译文、图片和出处；Alt+点击：只复制原文、译文和出处，不复制图片、不触发 GIF/MP4 下载；Shift+点击：合图";
+      button.setAttribute("aria-label", "复制按钮：点击复制图文并自动点赞；Alt+点击只复制译文、原文和出处，不下载媒体；Shift+点击合图");
+      button.title = "点击：复制译文、原文、图片和出处；Alt+点击：只复制译文、原文和出处，不复制图片、不触发 GIF/MP4 下载；Shift+点击：合图";
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("viewBox", "0 0 24 24");
       svg.setAttribute("aria-hidden", "true");
