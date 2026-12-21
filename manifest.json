@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "X 图文复制与媒体下载",
-  "version": "1.8.2",
-  "version_name": "1.8.2",
+  "version": "1.9.0",
+  "version_name": "1.9.0-rc",
   "description": "复制译文、原文与 orig 原图并点赞；支持源尺寸 GIF、瘦身 GIF 和精简循环 GIF。",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -58,6 +58,7 @@
         "core.js",
         "extractor.js",
         "clipboard.js",
+        "action-menu.js",
         "content.js",
         "profile.js"
       ],

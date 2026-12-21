@@ -33,12 +33,16 @@
     for (let pixel = 0; pixel < count; pixel++) variance += (values[pixel] - mean) ** 2;
     return Math.min(1, Math.sqrt(variance / count) / 24);
   }
-  function chooseLayout(tiles) {
+  function chooseLayout(tiles, fixedColumns) {
     if (!tiles.length || tiles.length > MAX_TILES) throw new Error(`合图需要 1–${MAX_TILES} 张静态图片`);
     if (tiles.some(tile => !validSize(tile.width, tile.height)) || tiles.reduce((area, tile) => area + tile.width * tile.height, 0) > MAX_PIXELS) {
       throw new Error('合成图片尺寸超过处理上限（1.2 亿像素、单边 32767 像素）');
     }
-    const detail = tiles.map(tile => ({
+    const manual = fixedColumns !== undefined;
+    if (manual && (!Number.isInteger(fixedColumns) || fixedColumns < 1 || tiles.length % fixedColumns)) {
+      throw new Error('所选合图方式与图片数量不匹配');
+    }
+    const detail = !manual && tiles.map(tile => ({
       left: edgeDetail(tile.edges.left), right: edgeDetail(tile.edges.right),
       top: edgeDetail(tile.edges.top), bottom: edgeDetail(tile.edges.bottom)
     }));
@@ -47,7 +51,7 @@
     // independently exported slices can differ slightly in size. Pad at the
     // bottom/right instead of cropping or resampling any original pixels.
     for (let columns = 1; columns <= tiles.length; columns++) {
-      if (tiles.length % columns) continue;
+      if (tiles.length % columns || (manual && columns !== fixedColumns)) continue;
       const columnWidths = Array.from({ length: columns }, (_, col) =>
         Math.max(...tiles.filter((_, index) => index % columns === col).map(tile => tile.width)));
       const placements = []; let width = 0, height = 0, fits = true;
@@ -63,11 +67,12 @@
       };
       for (let start = 0; start < tiles.length; start += columns) {
         const row = tiles.slice(start, start + columns), rowHeight = Math.max(...row.map(tile => tile.height));
-        if (row.some((tile, col) => tile.height < rowHeight * 0.97 || tile.width < columnWidths[col] * 0.97)) { fits = false; break; }
+        if (!manual && row.some((tile, col) => tile.height < rowHeight * 0.97 || tile.width < columnWidths[col] * 0.97)) { fits = false; break; }
         width = columnWidths.reduce((sum, value) => sum + value, 0); let x = 0;
         for (let col = 0; col < columns; col++) {
           const index = start + col, tile = tiles[index];
           placements.push({ x, y: height }); x += columnWidths[col];
+          if (manual) continue;
           if (col) addSeam(tiles[index - 1].edges.right, tile.edges.left, Math.min(detail[index - 1].right, detail[index].left));
           if (start) {
             const above = index - columns;
@@ -78,6 +83,7 @@
         height += rowHeight;
       }
       if (fits && validSize(width, height)) {
+        if (manual) return { width, height, placements };
         // Detail-free edges (white margins, solid fills) fall back to the plain
         // comparison so flat artwork keeps the old layout choice.
         const known = seams >= 0.5 ? difference / seams : (rawSeams ? rawDifference / rawSeams : 0);
@@ -87,6 +93,7 @@
         layouts.push({ width, height, placements, score });
       }
     }
+    if (manual) throw new Error('所选布局超过合图上限（1.2 亿像素、单边 32767 像素），请改选其他布局');
     if (!layouts.length) throw new Error('图片尺寸差异过大，或合成后超过处理上限（1.2 亿像素、单边 32767 像素）；请用普通点击分别复制');
     layouts.sort((a, b) => a.score - b.score);
     return layouts[0];
@@ -155,7 +162,7 @@
     check();
     return optimized.size < blob.size ? optimized : blob;
   }
-  async function mergePng(originals, check = () => {}) {
+  async function mergePng(originals, check = () => {}, columns) {
     check();
     if (originals.length < 2 || originals.length > MAX_TILES) throw new Error(`一次可合并 2 至 ${MAX_TILES} 张静态图片`);
     const tiles = [];
@@ -164,10 +171,10 @@
       try {
         check();
         if (!validSize(bitmap.width, bitmap.height)) throw new Error('原图尺寸超过合图处理上限');
-        tiles.push({ width: bitmap.width, height: bitmap.height, edges: edges(bitmap) });
+        tiles.push({ width: bitmap.width, height: bitmap.height, edges: columns === undefined ? edges(bitmap) : null });
       } finally { bitmap.close(); }
     }
-    const layout = chooseLayout(tiles);
+    const layout = chooseLayout(tiles, columns);
     check();
     const canvas = new OffscreenCanvas(layout.width, layout.height), ctx = canvas.getContext('2d');
     try {

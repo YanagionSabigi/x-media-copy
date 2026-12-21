@@ -545,9 +545,12 @@ if (typeof importScripts === 'function') importScripts('media.js');
       if (!/^\d{1,30}$/.test(message.postId)) throw new Error('帖子编号无效');
       const fromOriginals = message.type === 'mergeAndStageImage';
       if (fromOriginals) {
-        const { urls } = message;
+        const { urls, columns } = message;
         if (!Array.isArray(urls) || urls.length < 2 || urls.length > media.MAX_MEDIA ||
             urls.some(url => !url || media.originalImageUrl(url) !== url)) throw new Error('合图原图列表无效');
+        if (columns !== undefined && (!Number.isInteger(columns) || columns < 1 || urls.length % columns)) {
+          throw new Error('所选合图方式与图片数量不匹配');
+        }
       } else validateMergedData(message);
       let downloadId, mergeJobId;
       try {
@@ -558,7 +561,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
         let url = message.dataUrl;
         if (fromOriginals) {
           mergeJobId = 'merge-' + token;
-          const result = await offscreen({ type: 'mergePng', jobId: mergeJobId, urls: message.urls });
+          const result = await offscreen({ type: 'mergePng', jobId: mergeJobId, urls: message.urls, columns: message.columns });
           if (!result.url?.startsWith(`blob:chrome-extension://${api.runtime.id}/`) ||
               !Number.isInteger(result.size) || result.size <= 0 || result.size > 36 * 1024 ** 2) throw new Error('合图 Worker 未返回有效的 PNG');
           validateMergedDimensions(result.width, result.height);

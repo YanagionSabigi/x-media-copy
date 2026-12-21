@@ -44,6 +44,40 @@ Object.defineProperty(navigator,'clipboard',{value:{async write(items){
   const record={};for(const type of items[0].types)record[type]=await(await items[0].getType(type)).text();
   testWrites.push(record);
 }}});
+async function checkManualLayouts() {
+  const worker = new Worker('../merge-worker.js');
+  try {
+    const originals = await Promise.all(Array.from({length:12}, async (_,i) => {
+      const tile = new OffscreenCanvas(i===0 ? 2 : 4, 3);
+      const context = tile.getContext('2d');
+      context.fillStyle = 'rgb('+(i+1)*20+',0,0)';
+      context.fillRect(0,0,4,3);
+      return tile.convertToBlob();
+    }));
+    for (const columns of [1,3,4,12]) {
+      const result = await new Promise((resolve,reject)=>{
+        worker.onmessage = ({data})=>resolve(data);
+        worker.onerror = reject;
+        worker.postMessage({ originals, columns });
+      });
+      if (result.error) return result.error;
+      const bitmap = await createImageBitmap(result.blob);
+      const width = columns*4 - (columns===12 ? 2 : 0), height = 36/columns;
+      if (bitmap.width !== width || bitmap.height !== height) return 'wrong size for '+columns;
+      const ctx = new OffscreenCanvas(width,height).getContext('2d');
+      ctx.drawImage(bitmap,0,0);
+      bitmap.close();
+      const data = ctx.getImageData(0,0,width,height).data;
+      for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+        const index = Math.floor(y/3)*columns + Math.floor((x+(columns===12 ? 2 : 0))/4);
+        const pad = index===0 && x>=2;
+        const offset = (y*width+x)*4;
+        if (data[offset] !== (pad ? 0 : (index+1)*20) || data[offset+3] !== (pad ? 0 : 255)) return 'wrong pixel for '+columns;
+      }
+    }
+    return true;
+  } finally { worker.terminate(); }
+}
 async function checkGifLayout() {
   const row = document.querySelector('#video [role="group"]');
   const job = { id:'test', index:0, status:'complete', fileUrl:'file:///C:/Downloads/X/3.gif' };
@@ -80,5 +114,5 @@ window.runFixture=async function(){
   document.body.dataset.copyResult=passed&&!testErrors.length?'pass':'fail';document.getElementById('result').textContent=document.body.dataset.copyResult;
 };
 </script>
-<script src="../core.js"></script><script src="../extractor.js"></script><script src="../clipboard.js"></script><script src="../media.js"></script><script src="../content.js"></script>
+<script src="../core.js"></script><script src="../extractor.js"></script><script src="../clipboard.js"></script><script src="../media.js"></script><script src="../action-menu.js"></script><script src="../content.js"></script>
 </body></html>

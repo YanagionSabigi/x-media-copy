@@ -107,9 +107,11 @@ test('Shift passes ordered original URLs to the extension worker and downloads i
   } });
   api.downloads.search = async () => [{ state: 'complete', filename: 'C:/Downloads/X/clipboard/finished.png' }];
   const urls = Array.from({ length: 20 }, (_, index) => originalUrl('MERGE' + index));
-  const merged = await service.handle({ type: 'mergeAndStageImage', postId: '123', urls }, page);
+  await assert.rejects(service.handle({ type: 'mergeAndStageImage', postId: '123', urls, columns: 0 }, page), /数量不匹配/);
+  const merged = await service.handle({ type: 'mergeAndStageImage', postId: '123', urls, columns: 1 }, page);
   assert.deepEqual(received[0].urls, urls);
   assert.equal(received[0].type, 'mergePng');
+  assert.equal(received[0].columns, 1);
   assert.equal(calls[0].url, 'blob:chrome-extension://extension/merged');
   assert.equal(merged.fileUrl, 'file:///C:/Downloads/X/clipboard/finished.png');
   assert.equal(received[1].type, 'releaseBlob');

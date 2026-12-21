@@ -44,6 +44,7 @@ function fixture(html, options = {}) {
       writes.push(core.buildClipboardPayload(data));
       return true;
     }, writeText: async data => { await options.beforeWrite?.(data); writes.push(core.buildClipboardPayload(data)); }, writeImage: async data => { await options.beforeWrite?.(data); writes.push({ image: data }); } } });
+  dom.window.eval(fs.readFileSync(path.join(__dirname, "../action-menu.js"), "utf8"));
   dom.window.eval(fs.readFileSync(path.join(__dirname, "../content.js"), "utf8"));
   return { dom, document: dom.window.document, writes, likes, ports,
     async advance(ms) { const target = clock + ms; let next; while ((next = [...timers].filter(([, timer]) => timer.at <= target).sort((a, b) => a[1].at - b[1].at)[0])) { timers.delete(next[0]); clock = next[1].at; next[1].callback(); await tick(0); } clock = target; },
@@ -1010,6 +1011,105 @@ test('a twenty-photo post reads each original once in ordered pairs', async () =
   } finally { setup.dom.window.close(); }
 });
 
+const multiPhoto = count => photoPost(1, Array.from({ length: count - 1 }, (_, i) =>
+  `<img src="https://pbs.twimg.com/media/IMG${i}.jpg">`).join(''));
+function point(setup, button, type, options = {}) {
+  button.dispatchEvent(new setup.dom.window.MouseEvent(type, { bubbles: true, cancelable: true, ...options }));
+}
+async function longPress(setup, selector) {
+  const button = setup.document.querySelector(selector);
+  point(setup, button, 'pointerdown');
+  await setup.advance(460);
+  point(setup, button, 'pointerup');
+  point(setup, button, 'click', { detail: 1 });
+  return setup.document.querySelector('.x-copy-menu');
+}
+
+test('long press opens layout choices and release does not copy or like', async () => {
+  const calls = [];
+  const setup = fixture(multiPhoto(12), { media: true, clock: true, stageMergedImage: request => {
+    calls.push(request);
+    return {downloadId: 1, fileUrl: 'file:///C:/Downloads/X/clipboard/1.png'};
+  } });
+  try {
+    const menu = await longPress(setup, '.x-copy-post-button');
+    assert.equal(setup.writes.length + setup.likes.length + calls.length, 0);
+    const choices = [...menu.querySelectorAll('.x-copy-layouts button')];
+    assert.deepEqual(choices.map(button => button.textContent), ['横向合图', '竖向合图', '3 × 4', '4 × 3']);
+    choices[2].click(); await tick(30);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].columns, 3);
+    assert.equal(calls[0].urls.length, 12);
+    assert.equal(setup.writes.length, 1);
+    assert.equal(setup.likes.length, 1);
+    assert.equal(menu.isConnected, false);
+  } finally { setup.dom.window.close(); }
+});
+
+test('long press offers the nearest grid pair, one square or only strips', () => {
+  const setup = fixture('');
+  try {
+    for (const [count, extra] of [[2,[]],[4,[2]],[6,[2,3]],[8,[2,4]],[9,[3]],[12,[3,4]],[15,[3,5]],[16,[4]],[17,[]],[18,[3,6]],[20,[4,5]]]) {
+      const choices = setup.dom.window.XCopyActionMenu.layouts(count);
+      assert.deepEqual(Array.from(choices, choice => choice[1]), [count, 1, ...extra]);
+      if (extra.length === 1) assert.equal(choices[2][0], '方形合图');
+    }
+  } finally { setup.dom.window.close(); }
+});
+
+test('long press GIF choices match Alt and Shift without default slim download', async () => {
+  for (const [index, mode] of ['source','compact'].entries()) {
+    const requests = [];
+    const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`, {
+      media: true, clock: true, message: request => { requests.push(request); return [{status:'queued'}]; }
+    });
+    try {
+      const menu = await longPress(setup, '.x-copy-gif-button');
+      assert.equal(setup.writes.length + requests.length, 0);
+      assert.match(menu.textContent, /无损 GIF.*循环节 GIF/);
+      menu.querySelectorAll('button')[index].click(); await tick(30);
+      assert.deepEqual(requests.filter(r => r.type === 'downloadMedia').map(r => r.gifMode), [mode]);
+    } finally { setup.dom.window.close(); }
+  }
+});
+
+test('only-post menu action omits media and disables merge with fewer than two photos', async () => {
+  const calls = [];
+  const setup = fixture(photoPost(1,'<div data-testid="tweetText">Source</div><div data-testid="tweetText">译文</div>'),
+    {clock:true, media:true, message: request => calls.push(request)});
+  try {
+    const menu = await longPress(setup, '.x-copy-post-button');
+    assert.match(menu.querySelector('button:disabled').textContent, /合并图片/);
+    menu.querySelector('button').click(); await tick(20);
+    assert.equal(setup.writes[0].plain, '译文\n\nSource\nhttps://x.com/a/status/1');
+    assert.doesNotMatch(setup.writes[0].html, /<img/);
+    assert.equal(calls.length, 0);
+  } finally { setup.dom.window.close(); }
+});
+
+test('movement cancels hold, keyboard opens the menu and Escape or outside click closes it', async () => {
+  const setup = fixture(multiPhoto(4), {clock:true, media:true});
+  const button = setup.document.querySelector('.x-copy-post-button');
+  const key = key => button.dispatchEvent(new setup.dom.window.KeyboardEvent('keydown', {key, bubbles:true}));
+  try {
+    point(setup, button, 'pointerdown');
+    point(setup, button, 'pointermove', {clientX:14});
+    await setup.advance(500);
+    assert.equal(setup.document.querySelector('.x-copy-menu'), null);
+    key('ArrowDown');
+    assert.match(setup.document.querySelector('.x-copy-menu').textContent, /方形合图/);
+    key('Escape');
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    key('ArrowDown');
+    point(setup, setup.document.body, 'pointerdown');
+    assert.equal(setup.document.querySelector('.x-copy-menu'), null);
+    const menu = await longPress(setup, '.x-copy-post-button');
+    setup.document.querySelector('article a').href = '/a/status/999';
+    menu.querySelector('button').click(); await tick(10);
+    assert.equal(setup.writes.length + setup.likes.length, 0);
+  } finally { setup.dom.window.close(); }
+});
+
 test('Shift copies text and translation with only the merged photo, then likes', async () => {
   const requests = [];
   const setup = fixture(photoPost(1, '<img src="https://pbs.twimg.com/media/SECOND.jpg"><div data-testid="tweetText">Source</div><div data-testid="tweetText">译文</div>'), {
@@ -1020,6 +1120,7 @@ test('Shift copies text and translation with only the merged photo, then likes',
     },
     stageMergedImage: async request => {
       assert.equal(request.urls.length, 2);
+      assert.equal(request.columns, undefined);
       assert.equal(setup.likes.length, 0);
       return { downloadId: 1, fileUrl: 'file:///C:/Downloads/X/clipboard/1.png' };
     },

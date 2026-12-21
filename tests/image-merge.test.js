@@ -16,6 +16,31 @@ const edge = n => new Uint8ClampedArray([n, n, n, 255]);
 const tile = (width, height, left, right, top, bottom) => ({ width, height,
   edges: { left: edge(left), right: edge(right), top: edge(top), bottom: edge(bottom) } });
 
+test('fixed grids keep post order and use transparent space for unequal tiles', () => {
+  const merger = api();
+  const tiles = [[12, 5], [8, 7], [10, 3], [6, 9]].map(([width, height]) => ({width, height}));
+  for (const [columns, w, h, positions] of [
+    [4, 36, 9, [[0,0],[12,0],[20,0],[30,0]]],
+    [1, 12, 24, [[0,0],[0,5],[0,12],[0,15]]],
+    [2, 20, 16, [[0,0],[12,0],[0,7],[12,7]]]
+  ]) {
+    const result = merger.chooseLayout(tiles, columns);
+    assert.deepEqual([result.width, result.height], [w, h]);
+    assert.deepEqual(Array.from(result.placements, p => [p.x, p.y]), positions);
+  }
+  for (const invalid of [0, 3, 5, 2.5, '2', null]) assert.throws(() => merger.chooseLayout(tiles, invalid), /不匹配/);
+  assert.throws(() => merger.chooseLayout(Array(2).fill({width:18000,height:2}), 2), /上限/);
+  assert.throws(() => merger.chooseLayout([{width:15000,height:2}, {width:1,height:12000}], 2), /上限/);
+});
+
+test('manual layouts override strong vertical seam evidence', () => {
+  const merger = api();
+  const tiles = [tile(900, 300, 0, 230, 0, 50), tile(900, 300, 0, 230, 50, 100)];
+  assert.equal(merger.chooseLayout(tiles).height, 600);
+  const fixed = merger.chooseLayout(tiles, 2);
+  assert.deepEqual([fixed.width, fixed.height], [1800, 300]);
+});
+
 test('four vertical slices join horizontally in attachment order at original size', () => {
   const merger = api();
   assert.ok(merger, 'image merging is available');

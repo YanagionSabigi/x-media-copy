@@ -55,6 +55,88 @@
 .x-copy-gif-button:hover, .x-copy-gif-ready:hover { color: #1d9bf0; border-color: rgba(29,155,240,.55); background: rgba(29,155,240,.10); }
 .x-copy-gif-button:focus-visible, .x-copy-gif-ready:focus-visible { outline: 2px solid #1d9bf0; outline-offset: 2px; }
 .x-copy-gif-button:disabled, .x-copy-gif-ready:disabled { opacity: .5; cursor: wait; }
+.x-copy-post-button, .x-copy-gif-button {
+  user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+.x-copy-menu {
+  --menu-bg: #fff;
+  --menu-fg: #0f1419;
+  --menu-muted: #536471;
+  --menu-line: #e1e8ed;
+  --menu-hover: #eef7ff;
+  --menu-blue: #1676b8;
+  position: fixed;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  width: min(284px, calc(100vw - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--menu-line);
+  border-radius: 16px;
+  background: var(--menu-bg);
+  color: var(--menu-fg);
+  box-shadow: 0 4px 24px #0f141921, 0 1px 5px #0f141912;
+  font: 500 14px/1.35 system-ui, sans-serif;
+  user-select: none;
+}
+.x-copy-menu[data-theme="dark"] {
+  --menu-bg: #192734;
+  --menu-fg: #f7f9f9;
+  --menu-muted: #adbdca;
+  --menu-line: #384a5a;
+  --menu-hover: #223c50;
+  --menu-blue: #65bfff;
+  box-shadow: 0 4px 24px #0005;
+}
+.x-copy-menu .x-copy-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 10px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.x-copy-menu .x-copy-choice:disabled { opacity: .55; cursor: default; }
+.x-copy-menu .x-copy-choice:enabled:hover,
+.x-copy-menu .x-copy-choice:focus-visible { background: var(--menu-hover); color: var(--menu-blue); }
+.x-copy-menu .x-copy-choice:focus-visible { outline: 2px solid var(--menu-blue); outline-offset: -2px; }
+.x-copy-menu .x-copy-hint, .x-copy-menu .x-copy-caption, .x-copy-menu .x-copy-key {
+  color: var(--menu-muted);
+  font: 400 12px/1.4 system-ui, sans-serif;
+}
+.x-copy-menu .x-copy-hint { display: block; margin-top: 3px; }
+.x-copy-menu .x-copy-key { padding: 2px 6px; border-radius: 5px; border: 1px solid var(--menu-line); }
+.x-copy-menu .x-copy-caption {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 6px 8px;
+  border-top: 1px solid var(--menu-line);
+  margin: 4px 4px 0;
+}
+.x-copy-menu .x-copy-layouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 0 4px 4px; }
+.x-copy-menu .x-copy-layouts .x-copy-choice {
+  justify-content: flex-start;
+  border: 1px solid var(--menu-line);
+  min-height: 44px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.x-copy-menu .x-copy-layouts .x-copy-choice:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.x-copy-menu .x-copy-layouts .x-copy-hint { display: inline; margin-left: 8px; }
+.x-copy-menu .x-copy-grid-icon { display: grid; gap: 1px; flex: none; width: 23px; height: 18px; color: var(--menu-blue); }
+.x-copy-menu .x-copy-grid-icon i { border-radius: 1px; background: currentColor; }
 .x-copy-toast {
   position: fixed;
   z-index: 2147483647;

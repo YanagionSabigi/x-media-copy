@@ -19,8 +19,9 @@ test('offscreen merge reads originals once, keeps their order, and passes Blobs 
     },
     Worker: class {
       constructor(file) { assert.equal(file, 'merge-worker.js'); }
-      postMessage(images) {
-        inputs = images;
+      postMessage({ originals, columns }) {
+        assert.equal(columns, 2);
+        inputs = originals;
         queueMicrotask(() => this.onmessage({ data: { blob: new Blob(['merged'], { type: 'image/png' }), width: 2, height: 3 } }));
       }
       terminate() { terminated = true; }
@@ -36,7 +37,7 @@ test('offscreen merge reads originals once, keeps their order, and passes Blobs 
   const sender = { id: 'extension', url: 'chrome-extension://extension/background.js' };
   const urls = ['FIRST', 'SECOND'].map(name => `https://pbs.twimg.com/media/${name}?format=png&name=orig`);
   const result = await new Promise(resolve => {
-    assert.ok(listener({ target: 'offscreen', type: 'mergePng', jobId: 'merge-test', urls }, sender, resolve));
+    assert.ok(listener({ target: 'offscreen', type: 'mergePng', jobId: 'merge-test', urls, columns: 2 }, sender, resolve));
   });
   try {
     assert.equal(result.ok, true);

@@ -297,7 +297,7 @@
     const article = findPost(postUrl);
     const button = article && [...article.querySelectorAll('.x-copy-post-button')].find(node => node.closest('article') === article);
     if (!button) { toast('帖子已离开页面，请在原帖上重试', true); return; }
-    void handleCopy(article, button, true, false, false);
+    void handleCopy(article, button, { textOnly: true, includeTranslation: false });
   }
   async function runButtonCopy(button, operation, sourceArticle) {
     if (copying || button.disabled) { toast('正在复制，请稍候'); return; }
@@ -555,7 +555,8 @@
     try {
       if (merging) {
         report('正在合成并保存无损原图，请保持此页激活');
-        const staged = await send({ type: 'mergeAndStageImage', postId: sourcePostUrl.match(/\/status\/(\d+)/)?.[1], urls: photos.map(item => item.url) });
+        const staged = await send({ type: 'mergeAndStageImage', postId: sourcePostUrl.match(/\/status\/(\d+)/)?.[1],
+          urls: photos.map(item => item.url), columns: data.columns });
         mergedDownloadId = staged?.downloadId;
         assertPage(epoch);
         if (!Number.isInteger(mergedDownloadId) || typeof staged.fileUrl !== 'string') throw new Error('无损合图文件没有准备完成，请重试');
@@ -633,7 +634,7 @@
     if (task?.ready === undefined) reportStatus(message + (imageCount ? (merging ? '（含 1 张合成图）' : `（含 ${imageCount} 张原图）`) : ''), status === "unavailable" || status === "unconfirmed");
     await reportDownloads(message);
   }
-  async function handleCopy(article, button, textOnly = false, mergePhotos = false, includeTranslation = true) {
+  async function handleCopy(article, button, { textOnly = false, mergePhotos = false, includeTranslation = true, columns } = {}) {
     await runButtonCopy(button, async (release, report) => {
       let imageRead;
       try {
@@ -654,7 +655,8 @@
         const currentMedia = textOnly ? [] : getMedia(getArticle(), postUrl);
         const samePhotos = !textOnly && currentMedia.filter(item => item.type === 'photo').map(item => item.url).join('\n') === originalPhotos.map(item => item.url).join('\n');
         if (!samePhotos) discardImageRead(imageRead);
-        const data = { ...texts, postUrl, media: currentMedia, imageRead: samePhotos ? imageRead : null, mergePhotos: textOnly ? false : mergePhotos, textOnly };
+        if (columns !== undefined && !samePhotos) throw new Error('图片列表已变化，请重新选择合图方式');
+        const data = { ...texts, postUrl, media: currentMedia, imageRead: samePhotos ? imageRead : null, mergePhotos, columns, textOnly };
         await copyAndLike(data, postUrl, epoch, release, report);
       } finally { discardImageRead(imageRead); }
     }, article);
@@ -716,6 +718,26 @@
         }
     }, article);
   }
+  function bindActionMenu(article, button, kind) {
+    globalThis.XCopyActionMenu.bind(button, () => {
+      const postUrl = extractor.postUrl(article);
+      const photoUrls = () => getMedia(article, postUrl).filter(item => item.type === 'photo').map(item => item.url);
+      const photos = kind === 'copy' ? photoUrls() : [];
+      return { kind, count: photos.length, select(action) {
+        if (!button.isConnected || !postUrl || extractor.postUrl(article) !== postUrl) {
+          toast('帖子已离开页面，请在原帖上重试', true);
+          return;
+        }
+        if (kind === 'gif') return void handleGif(article, button, action);
+        if (action === 'text') return void handleCopy(article, button, { textOnly: true });
+        if (photos.join('\n') !== photoUrls().join('\n')) {
+          toast('图片列表已变化，请重新选择合图方式', true);
+          return;
+        }
+        void handleCopy(article, button, { mergePhotos: true, columns: action === 'auto' ? undefined : action });
+      } };
+    });
+  }
   function syncGifButton(article, group, postUrl) {
     let button = [...article.querySelectorAll('.x-copy-gif-button')].find(node => node.closest('article') === article);
     if (!getMedia(article, postUrl).some(convertible)) { button?.remove(); return; }
@@ -734,8 +756,9 @@
       const label = document.createElement('span');
       label.textContent = 'GIF';
       button.append(svg, label);
-      button.setAttribute('aria-label', '点击制作瘦身 GIF，Shift+点击制作精简 GIF，Alt+点击制作源视频 GIF');
-      button.title = '点击：瘦身 GIF；Shift+点击：精简 GIF（原尺寸、原帧时序，去片头黑幕和确认的重复周期）；Alt+点击：源视频 GIF';
+      button.title = '点击制作瘦身 GIF，长按或按 ↓ 选择无损 GIF（Alt）或循环节 GIF（Shift）';
+      button.setAttribute('aria-label', button.title);
+      bindActionMenu(article, button, 'gif');
       button.addEventListener('click', event => {
         event.preventDefault(); event.stopPropagation(); void handleGif(article, button, event.shiftKey ? 'compact' : event.altKey ? 'source' : 'slim');
       });
@@ -804,8 +827,9 @@
       button.type = "button";
       button.dataset.xCopyUi = "true";
       button.className = "x-copy-post-button";
-      button.setAttribute("aria-label", "复制按钮：点击复制图文并自动点赞；Alt+点击只复制译文、原文和出处，不下载媒体；Shift+点击合图");
-      button.title = "点击：复制译文、原文、图片和出处；Alt+点击：只复制译文、原文和出处，不复制图片、不触发 GIF/MP4 下载；Shift+点击：合图";
+      button.title = '复制图文并自动点赞，长按或按 ↓ 选择方式。Alt 仅推文，Shift 自动合图，Alt+Shift 合图并省略译文';
+      button.setAttribute('aria-label', button.title);
+      bindActionMenu(article, button, 'copy');
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("viewBox", "0 0 24 24");
       svg.setAttribute("aria-hidden", "true");
@@ -816,7 +840,12 @@
       button.addEventListener('pointerenter', () => warmImages(article));
       button.addEventListener('focus', () => warmImages(article));
       button.addEventListener("click", event => {
-        event.preventDefault(); event.stopPropagation(); handleCopy(article, button, event.altKey && !event.shiftKey, event.shiftKey, !(event.altKey && event.shiftKey));
+        event.preventDefault(); event.stopPropagation();
+        void handleCopy(article, button, {
+          textOnly: event.altKey && !event.shiftKey,
+          mergePhotos: event.shiftKey,
+          includeTranslation: !(event.altKey && event.shiftKey)
+        });
       });
       group.append(button);
     }

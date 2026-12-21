@@ -196,19 +196,19 @@ async function readMergeOriginals(urls) {
 }
 
 let mergeActive = false;
-async function createMergedFile(urls, jobId) {
+async function createMergedFile(urls, jobId, columns) {
   if (mergeActive) throw new Error('已有合图正在处理，请稍候');
   mergeActive = true;
   const heartbeat = setInterval(() => chrome.runtime.sendMessage({ type: 'mergeHeartbeat' }).catch(() => {}), 15000);
   try {
     const originals = await readMergeOriginals(urls);
-    return await mergeInWorker(originals, jobId);
+    return await mergeInWorker(originals, jobId, columns);
   } finally {
     mergeActive = false;
     clearInterval(heartbeat);
   }
 }
-function mergeInWorker(originals, jobId) {
+function mergeInWorker(originals, jobId, columns) {
   const worker = new Worker('merge-worker.js');
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -229,7 +229,7 @@ function mergeInWorker(originals, jobId) {
     }
     worker.onmessage = ({ data }) => finish(data, data?.error);
     worker.onerror = () => finish(null, '无法运行合图 Worker，请重试');
-    try { worker.postMessage(originals); }
+    try { worker.postMessage({ originals, columns }); }
     catch (error) { finish(null, error.message); }
   });
 }
@@ -277,7 +277,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return false;
   }
   if (message.type === 'mergePng') {
-    Promise.resolve().then(() => createMergedFile(message.urls, message.jobId))
+    Promise.resolve().then(() => createMergedFile(message.urls, message.jobId, message.columns))
       .then(respond, error => respond({ ok: false, error: error.message }));
     return true;
   }

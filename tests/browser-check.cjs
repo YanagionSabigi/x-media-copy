@@ -2,7 +2,7 @@
 const {spawn}=require('node:child_process');
 const fs=require('node:fs/promises'),http=require('node:http'),path=require('node:path'),os=require('node:os');
 const root=path.resolve(__dirname,'..'),nativeMode=process.argv.includes('--native');
-const allowed=new Set(['/tests/browser-fixture.html','/core.js','/extractor.js','/clipboard.js','/media.js','/content.js','/content.css']);
+const allowed=new Set(['/tests/browser-fixture.html','/core.js','/extractor.js','/clipboard.js','/media.js','/action-menu.js','/content.js','/content.css','/merge-worker.js','/image-merge.js']);
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');if(!allowed.has(url.pathname)){res.writeHead(404);res.end();return;}
   res.setHeader('Content-Type',url.pathname.endsWith('.html')?'text/html; charset=utf-8':url.pathname.endsWith('.css')?'text/css':'application/javascript; charset=utf-8');
@@ -34,6 +34,49 @@ let browser,socket;const startedAt=new Date().toISOString();
     const directory=path.join(root,'test-results','browser');await fs.mkdir(directory,{recursive:true});
     const screenshot=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
     await fs.writeFile(path.join(directory,'text-only-layout.png'),Buffer.from(screenshot.data,'base64'));
+    if (!nativeMode) {
+      const before = await evaluate(`(() => {
+        document.querySelector('.x-copy-toast')?.remove();
+        window.XCopyMediaIndex = new Map([['2',Array.from({length:12},(_,i)=>({
+          type:'photo',url:'https://pbs.twimg.com/media/Test'+i+'?format=png&name=orig'
+        }))]]);
+        return testWrites.length;
+      })()`);
+      for (const [name, selector, expected] of [
+        ['copy','#photo .x-copy-post-button',6], ['gif','#video .x-copy-gif-button',2]
+      ]) {
+        const position = await evaluate(`(() => {
+          const button = document.querySelector('${selector}');
+          button.scrollIntoView({block:'center'});
+          const box = button.getBoundingClientRect();
+          return { x:box.left+box.width/2, y:box.top+box.height/2 };
+        })()`);
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+        const mouse = type => cdp('Input.dispatchMouseEvent',{type,...position,button:'left',clickCount:1});
+        await mouse('mousePressed');
+        await waitUntil(()=>evaluate('!!document.querySelector(".x-copy-menu")'),2500);
+        await mouse('mouseReleased');
+        const layout = await evaluate(`(() => {
+          const menu = document.querySelector('.x-copy-menu');
+          const r = menu.getBoundingClientRect();
+          const buttons = [...menu.querySelectorAll('button')];
+          return {labels:buttons.map(b=>b.querySelector('.x-copy-label').firstChild.nodeValue),
+            fits:r.left>=0 && r.top>=0 && r.right<=document.documentElement.clientWidth && r.bottom<=innerHeight &&
+              menu.scrollHeight<=menu.clientHeight &&
+              buttons.every(b=>b.scrollWidth<=b.clientWidth), writes:testWrites.length};
+        })()`);
+        console.log(name,layout);
+        if(!layout?.fits || layout.labels.length!==expected || layout.writes!==before) throw new Error('Hold menu mismatch: '+name);
+        const shot = await cdp('Page.captureScreenshot',{format:'png'});
+        await fs.writeFile(path.join(directory,name+'-menu.png'),Buffer.from(shot.data,'base64'));
+        await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+        await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+        if (await evaluate('!!document.querySelector(".x-copy-menu")')) throw new Error('Escape did not close menu');
+      }
+      const pixels = await evaluate('checkManualLayouts()');
+      if (pixels !== true) throw new Error('Worker layout check failed: '+pixels);
+      console.log('PNG worker pixels and transparent padding verified');
+    }
   }
   await cdp('Browser.close');
 })().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(()=>{socket?.close();browser?.kill();server.close();});

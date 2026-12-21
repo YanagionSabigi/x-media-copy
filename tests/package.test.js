@@ -17,6 +17,8 @@ test('profile media selector ships with the extension and the release allowlist'
   const isolated = manifest.content_scripts.filter(script => script.world !== 'MAIN').flatMap(script => script.js);
   assert.ok(isolated.includes('profile.js'), 'profile.js must load in the isolated content-script world');
   assert.ok(isolated.indexOf('content.js') < isolated.indexOf('profile.js'), 'profile.js needs the shared helpers first');
+  assert.ok(isolated.includes('action-menu.js') && isolated.indexOf('action-menu.js') < isolated.indexOf('content.js'));
+  assert.match(fs.readFileSync(path.join(root, 'scripts/package.ps1'), 'utf8'), /'action-menu\.js'/);
   assert.match(fs.readFileSync(path.join(root, 'scripts/package.ps1'), 'utf8'), /'profile\.js'/);
 });
 test('offline converter assets, licenses and narrow permissions are present', () => {
