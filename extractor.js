@@ -40,10 +40,34 @@
     }
     return Boolean(previous && previous !== author);
   }
+  const moreMarker = '[data-testid="tweet-text-show-more-link"], [data-testid="tweetTextShowMore"]';
+  const moreLabel = /^(?:显示更多|顯示更多|展开全文|展開全文|查看更多|show more|read more|さらに表示|もっと見る|더 보기)$/i;
+  const lessLabel = /^(?:显示更少|显示较少|顯示較少|顯示更少|收起|show less|read less|表示を減らす|닫기)$/i;
+  const postText = '[data-testid="tweetText"], [data-testid="translatedText"], [data-testid="tweetTranslation"], div[lang], span[lang]';
+  function moreControl(article) {
+    for (const node of article.querySelectorAll(`${moreMarker}, button, [role="button"], [data-testid="tweetText"] + span`)) {
+      const label = (node.textContent.trim() || node.getAttribute('aria-label') || '').trim();
+      if (lessLabel.test(label) || node.getAttribute('aria-expanded') === 'true') continue;
+      if (!node.matches(moreMarker)) {
+        if (!moreLabel.test(label)) continue;
+        // Do not activate unrelated "Show more" menus elsewhere in the post.
+        const adjacent = node.previousElementSibling || node.parentElement?.previousElementSibling;
+        if (!node.closest(postText) && !adjacent?.matches(postText) && !adjacent?.querySelector(postText)) continue;
+      }
+      if (!owns(article, node) || quotedText(article, node) || !visible(node) ||
+          node.closest('[role="group"], [data-testid="videoPlayer"], [role="menu"]')) continue;
+      const link = node.closest('a[href]');
+      if (link && (!node.matches(moreMarker) || !postUrl(article) || core.canonicalPostUrl(link.href) !== postUrl(article))) continue;
+      return node;
+    }
+    return null;
+  }
   function text(node) {
     function walk(current) {
       if (current.nodeType === 3) return current.nodeValue;
       if (current.nodeType !== 1) return "";
+      if (current.matches(moreMarker) || (current.matches('button, [role="button"]') &&
+          (moreLabel.test(current.textContent.trim()) || lessLabel.test(current.textContent.trim())))) return "";
       if (current.tagName === 'A') {
         const href = current.getAttribute('href') || '';
         // X's own tag boundary is more reliable than guessing punctuation.
@@ -283,11 +307,49 @@
     return { ...profileIdentity(scope), bio, bioTranslation };
   }
 
+  // X can remove the button before replacing the preview. Wait for the
+  // actual post text to change, including when React replaces the article.
+  async function expandPost(getArticle, timeoutMs, settleMs) {
+    function values(article) {
+      const state = readState(article);
+      return [...state.primary, ...state.extras, ...genericTextNodes(article).map(text)];
+    }
+    const deadline = Date.now() + Math.min(timeoutMs, 5000);
+    let expanded = false;
+    for (let count = 0; ; count++) {
+      const current = getArticle();
+      const more = moreControl(current);
+      if (!more) return expanded;
+      const failure = '未能展开帖子全文，请在原帖点击「显示更多」后重试';
+      if (count >= 4 || Date.now() >= deadline) throw new Error(failure);
+      const before = new Set(values(current));
+      // Some versions wrap the in-place toggle in a permalink.
+      if (more.closest('a[href]')) more.addEventListener('click', event => event.preventDefault(), { once: true });
+      more.click();
+      const changed = await waitForValue(() => {
+        const next = getArticle();
+        if (moreControl(next) === more) return '';
+        return values(next).find(value => value && !before.has(value)) || '';
+      }, deadline - Date.now(), Math.min(settleMs, 200));
+      if (!changed) throw new Error(failure);
+      expanded = true;
+    }
+  }
+
   async function captureTexts(article, options = {}) {
-    const getArticle = options.getArticle || (() => article);
+    const source = postUrl(article);
+    const getArticle = () => {
+      const current = options.getArticle ? options.getArticle() : article;
+      if (!current?.isConnected || (source && postUrl(current) !== source)) throw new Error('帖子已离开页面，请在原帖上重试');
+      return current;
+    };
     const timeoutMs = options.timeoutMs ?? 12000;
     const settleMs = options.settleMs ?? 500;
     const includeTranslation = options.includeTranslation !== false;
+    if (moreControl(article)) {
+      await expandPost(getArticle, timeoutMs, settleMs);
+      article = getArticle();
+    }
     const initial = readState(article);
     if (initial.primary.length >= 2) return { original: initial.primary[0], translation: includeTranslation ? initial.primary[1] : '' };
     let original = core.cleanText(options.cachedOriginal || "");
@@ -297,11 +359,16 @@
       translation = initial.primary[0] || initial.extras[0] || "";
       if (!original) {
         showOriginal.click();
-        original = await waitForValue(() => {
+        const readOriginal = () => {
           const current = readState(getArticle());
           return [...current.primary, ...current.extras].find(value => value !== translation) || "";
-        }, timeoutMs, settleMs);
-        control(getArticle(), "translation")?.click();
+        };
+        try {
+          original = await waitForValue(readOriginal, timeoutMs, settleMs);
+          if (await expandPost(getArticle, timeoutMs, settleMs)) original = readOriginal();
+        } finally {
+          control(getArticle(), "translation")?.click();
+        }
         if (!original) throw new Error('未能读取源语言原文，请在 X 页面显示原文后重试');
       }
     } else {
@@ -312,6 +379,11 @@
         const beforeGeneric = new Set(genericTextNodes(article).map(text));
         showTranslation.click();
         translation = await waitForTranslation(article, getArticle, original, initial, beforeGeneric, timeoutMs, settleMs);
+        if (await expandPost(getArticle, timeoutMs, settleMs)) {
+          const current = getArticle();
+          translation = findTranslation(readState(current), original) || genericTextNodes(current).map(text)
+            .find(value => value !== original && !beforeGeneric.has(value)) || '';
+        }
         if (!translation) throw Object.assign(new Error("X 的译文尚未生成，请展开“显示翻译”后重试"), { translationPending: Boolean(original) });
       }
     }

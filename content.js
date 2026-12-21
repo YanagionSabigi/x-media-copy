@@ -333,6 +333,13 @@
     if (!postUrl) return null;
     return [...document.querySelectorAll("article")].find(article => extractor.postUrl(article) === postUrl) || null;
   }
+  // A timeline scan can see only the collapsed preview. Cache only originals
+  // returned by captureTexts after it has expanded the source.
+  function rememberOriginal(postUrl, original) {
+    if (!original) return;
+    originals.set(postUrl, original);
+    if (originals.size > 150) originals.delete(originals.keys().next().value);
+  }
   function likeControl(article, state) {
     if (!article) return null;
     return [...article.querySelectorAll(`button[data-testid="${state}"], [role="button"][data-testid="${state}"]`)]
@@ -641,9 +648,9 @@
         if (!textOnly && (!mergePhotos || originalPhotos.length < 2)) imageRead = startImageRead(originalPhotos, postUrl, epoch);
         const texts = await extractor.captureTexts(article, { cachedOriginal: originals.get(postUrl), getArticle, includeTranslation });
         assertPage(epoch);
-        if (texts.original && postUrl) originals.set(postUrl, texts.original);
         // Never use a recycled article's media for the previous post.
         if (extractor.postUrl(getArticle()) !== postUrl) throw new Error('帖子已离开页面，请在原帖上重试');
+        rememberOriginal(postUrl, texts.original);
         const currentMedia = textOnly ? [] : getMedia(getArticle(), postUrl);
         const samePhotos = !textOnly && currentMedia.filter(item => item.type === 'photo').map(item => item.url).join('\n') === originalPhotos.map(item => item.url).join('\n');
         if (!samePhotos) discardImageRead(imageRead);
@@ -668,7 +675,7 @@
         const texts = await extractor.captureTexts(article, { cachedOriginal: originals.get(postUrl), getArticle, includeTranslation: true });
         assertPage(epoch);
         if (extractor.postUrl(getArticle()) !== postUrl) throw new Error('帖子已离开页面，请在原帖上重试');
-        if (texts.original) originals.set(postUrl, texts.original);
+        rememberOriginal(postUrl, texts.original);
         const allMedia = getMedia(getArticle(), postUrl).map((item, index) => ({ ...item, mediaIndex: index }));
         let media = allMedia.filter(convertible);
         const photos = allMedia.filter(item => item.type === 'photo');
@@ -783,11 +790,6 @@
     observeArticles();
     for (const article of document.querySelectorAll("article")) {
       const postUrl = extractor.postUrl(article);
-      const state = extractor.readState(article);
-      if (postUrl && state.primary[0] && !extractor.control(article, "original") && !originals.has(postUrl)) {
-        originals.set(postUrl, state.primary[0]);
-        if (originals.size > 150) originals.delete(originals.keys().next().value);
-      }
       if (!postUrl) continue;
       const group = actionBar(article);
       if (!group) continue; // Wait for X to render its actual post action bar.

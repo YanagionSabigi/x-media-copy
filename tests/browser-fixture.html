@@ -2,7 +2,7 @@
 <link rel="stylesheet" href="../content.css">
 <style>body{font:14px system-ui;background:#15202b;color:#8b98a5}main{width:360px;margin:20px auto}article{padding:12px;border:1px solid #38444d}article [data-testid="tweetText"]{color:#fff}article a{color:#1d9bf0}article [role="group"]{display:flex;align-items:center;justify-content:space-between;margin-top:8px;height:34px}article [role="group"]>button[data-testid]{border:0;background:none;color:inherit;padding:4px}video{width:120px;height:40px}</style>
 <body><main><h1>贴文与出处复制测试</h1>
-<article id="translated"><div data-testid="tweetText">XCopyBrowserTest Original #art<br>Second line 🐱<br>#猫 #2026</div><div><span id="translate">显示翻译</span></div><a href="https://x.com/test_fixture/status/987654321?=20&amp;t=discard"><time>翻译测试帖</time></a></article>
+<article id="translated"><div data-testid="tweetText">XCopyBrowserTest…<button data-testid="tweet-text-show-more-link">显示更多</button></div><div><span id="translate">显示翻译</span></div><a href="https://x.com/test_fixture/status/987654321?=20&amp;t=discard"><time>翻译测试帖</time></a></article>
 <article id="photo"><div data-testid="tweetText">Photo post #photo</div><img alt="图片" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"><a href="https://x.com/test_fixture/status/2?s=20"><time>图片帖</time></a></article>
 <article id="video" data-testid="tweet"><div data-testid="User-Name"><a role="link" href="https://x.com/test_fixture/status/3?s=20"><time>视频帖</time></a></div><div data-testid="tweetText">Video post #video</div><video poster="https://pbs.twimg.com/tweet_video_thumb/ABC.jpg"></video></article>
 <article id="gif"><div data-testid="tweetText">GIF post #gif</div><div data-testid="videoPlayer">GIF</div><a href="https://x.com/test_fixture/status/4?s=20"><time>GIF 帖</time></a></article>
@@ -21,9 +21,20 @@ for(const button of document.querySelectorAll('[data-testid="like"], [data-testi
   if(testWrites.length===0)throw new Error('Must copy before liking');
   setTimeout(()=>{button.dataset.testid='unlike';button.textContent='已喜欢';},60);
 });
+document.querySelector('#translated [data-testid="tweet-text-show-more-link"]').onclick=function(){
+  const block=this.parentElement;
+  this.remove();
+  setTimeout(()=>{block.innerHTML='XCopyBrowserTest Original #art<br>Second line 🐱<br>#猫 #2026';},80);
+};
 document.getElementById('translate').onclick=function(){
   if(document.getElementById('translation'))return;
-  setTimeout(()=>{const block=document.createElement('div');block.id='translation';block.lang='zh';block.dir='auto';block.textContent='XCopyBrowserTest 中文译文 #艺术 ＃作品';this.parentElement.after(block);},120);
+  setTimeout(()=>{
+    const block=document.createElement('div');
+    block.id='translation';block.lang='zh';block.dir='auto';
+    block.innerHTML='XCopyBrowserTest 中…<button>显示更多</button>';
+    block.querySelector('button').onclick=()=>{block.textContent='XCopyBrowserTest 中文译文 #艺术 ＃作品';};
+    this.parentElement.after(block);
+  },120);
 };
 window.chrome={runtime:{id:'test-extension',getManifest(){return{};},sendMessage(){downloadCalls++;throw new Error('Images must not be downloaded');}}};
 const nativeMode=new URL(location.href).searchParams.has('native');

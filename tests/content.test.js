@@ -55,6 +55,45 @@ const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
 const photoPost = (id, extra = '') => `<article><img src="https://pbs.twimg.com/media/P${id}.jpg">${extra}${link(id)}${bar}</article>`;
 const imageResult = request => request.urls.map(url => ({ url, dataUrl: 'data:image/jpeg;base64,AAAA' }));
 
+test('long post never reuses a timeline preview after the user expands the translation', async () => {
+  const url = 'https://x.com/nagi_aiwatch/status/2134511080940408996';
+  const preview = '<div data-testid="tweetText">Source…</div><button data-testid="tweet-text-show-more-link">显示更多</button>';
+  const setup = fixture(`<article><section>${preview}</section><button id="toggle">显示翻译</button><a href="${url}"><time>now</time></a>${bar}</article>`);
+  try {
+    const section = setup.document.querySelector('section');
+    const toggle = setup.document.querySelector('#toggle');
+    toggle.onclick = () => {
+      if (toggle.textContent === '显示原文') {
+        section.innerHTML = preview;
+        section.querySelector('button').onclick = () => { section.innerHTML = '<div data-testid="tweetText">Source in full</div>'; };
+        toggle.textContent = '显示翻译';
+      } else {
+        section.innerHTML = '<div data-testid="tweetText">译文全文</div>';
+        toggle.textContent = '显示原文';
+      }
+    };
+    toggle.click();
+    setup.document.querySelector('.x-copy-post-button').click();
+    for (let i = 0; i < 50 && !setup.writes.length; i++) await tick(50);
+    assert.equal(setup.writes[0]?.plain, `译文全文\n\nSource in full\n${url}`);
+    assert.match(setup.writes[0].html, /译文全文<br><br>Source in full<br><a /);
+  } finally { setup.dom.window.close(); }
+});
+
+test('long post expansion failure never copies, likes or downloads a partial GIF post', async () => {
+  const calls = [];
+  const setup = fixture(`<article><div data-testid="tweetText">Preview…</div><button id="more">显示更多</button>
+    <video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`,
+    { media: true, translationTimeout: 120, message: request => calls.push(request) });
+  try {
+    setup.document.querySelector('#more').onclick = function () { this.remove(); };
+    setup.document.querySelector('.x-copy-gif-button').click();
+    await tick(400);
+    assert.match(setup.document.querySelector('.x-copy-toast-error')?.textContent, /展开帖子全文/);
+    assert.equal(setup.writes.length + setup.likes.length + calls.length, 0);
+  } finally { setup.dom.window.close(); }
+});
+
 test('X action row without a group role shows both copy actions', () => {
   const controls = bar.replace('role="group"', '').replaceAll(/<button.*?<\/button>/g, '<div>$&</div>');
   const setup = fixture(`<article><video></video>${link(1)}${controls}</article>`, { media: true });

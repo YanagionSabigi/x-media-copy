@@ -9,6 +9,100 @@ function fixture(html) {
 }
 const fast = { timeoutMs: 600, settleMs: 0 };
 
+test('long post expands the source and then the newly folded translation', async () => {
+  const { dom, article, document } = fixture(`<div data-testid="tweetText">Short…<button data-testid="tweet-text-show-more-link">显示更多</button></div>
+    <button id="translate">显示翻译</button>`);
+  try {
+    article.querySelector('button').onclick = () => {
+      setTimeout(() => { article.firstElementChild.textContent = 'Short and long'; }, 30);
+    };
+    document.querySelector('#translate').onclick = () => {
+      article.insertAdjacentHTML('beforeend', '<div lang="zh">译文…</div><button data-testid="tweet-text-show-more-link">Show more</button>');
+      article.lastElementChild.onclick = function () {
+        this.remove();
+        setTimeout(() => { article.lastElementChild.textContent = '译文全文'; }, 40);
+      };
+    };
+    assert.deepEqual(await extractor.captureTexts(article, fast), { original: 'Short and long', translation: '译文全文' });
+  } finally { dom.window.close(); }
+});
+
+test('long post expands the original after switching from manually expanded Chinese', async () => {
+  const { dom, article, document } = fixture('<div data-testid="tweetText">手动展开后的译文全文</div><button id="toggle">显示原文</button>');
+  try {
+    const toggle = document.querySelector('#toggle');
+    toggle.onclick = () => {
+      if (toggle.textContent === '显示原文') {
+        article.firstElementChild.innerHTML = 'Source…<span role="button">显示更多</span>';
+        article.querySelector('span').onclick = () => { article.firstElementChild.textContent = 'Source in full'; };
+        toggle.textContent = '显示翻译';
+      } else {
+        article.firstElementChild.textContent = '手动展开后的译文全文';
+        toggle.textContent = '显示原文';
+      }
+    };
+    assert.deepEqual(await extractor.captureTexts(article, fast), { original: 'Source in full', translation: '手动展开后的译文全文' });
+    assert.equal(toggle.textContent, '显示原文');
+  } finally { dom.window.close(); }
+});
+
+test('long post expands both visible languages but leaves quoted controls and ordinary links alone', async () => {
+  const { dom, article } = fixture(`
+    <div data-testid="tweetText">A…<button>Show more</button></div>
+    <div data-testid="tweetText">中…<button>显示更多</button></div>
+    <div data-testid="quoteTweet"><button data-testid="tweet-text-show-more-link">显示更多</button></div>
+    <div role="link"><div data-testid="User-Name">Other</div><button>Show more</button></div>
+    <div role="group"><button>显示更多</button></div>`);
+  try {
+    const clicked = [];
+    article.querySelectorAll('button').forEach((button, index) => {
+      button.onclick = () => {
+        clicked.push(index);
+        button.parentElement.innerHTML = index === 0 ? 'A full post <a href="https://example.com/">Show more</a>' : '中文全文';
+      };
+    });
+    assert.deepEqual(await extractor.captureTexts(article, fast), { original: 'A full post Show more', translation: '中文全文' });
+    assert.deepEqual(clicked, [0, 1]);
+  } finally { dom.window.close(); }
+});
+
+test('long post ignores unrelated show-more actions and expands an adjacent label', async () => {
+  const { dom, article } = fixture(`<aside><button>显示更多</button></aside>
+    <div data-testid="tweetText">Text…</div><span>显示更多</span>`);
+  try {
+    let unrelated = 0;
+    article.querySelector('button').onclick = () => unrelated++;
+    article.querySelector('span').onclick = function () {
+      this.previousElementSibling.textContent = 'Text in full';
+      this.remove();
+    };
+    assert.deepEqual(await extractor.captureTexts(article, fast), { original: 'Text in full', translation: '' });
+    assert.equal(unrelated, 0);
+  } finally { dom.window.close(); }
+});
+
+test('long post follows the same permalink when expansion replaces the article', async () => {
+  const link = '<a href="/author/status/123"><time>now</time></a>';
+  const { dom, article, document } = fixture(`${link}<div data-testid="tweetText">Preview…</div><button>显示更多</button>`);
+  try {
+    article.querySelector('button').onclick = () => {
+      article.outerHTML = `<article>${link}<div data-testid="tweetText">Preview and remainder<button>Show less</button></div></article>`;
+    };
+    const result = await extractor.captureTexts(article, { ...fast, includeTranslation: false, getArticle: () => document.querySelector('article') });
+    assert.deepEqual(result, { original: 'Preview and remainder', translation: '' });
+  } finally { dom.window.close(); }
+});
+
+test('long post does not copy a different post when the timeline reuses its node', async () => {
+  const { dom, article } = fixture('<a href="/a/status/1"><time>now</time></a><div data-testid="tweetText">Preview…</div><button>显示更多</button>');
+  try {
+    article.querySelector('button').onclick = () => {
+      article.innerHTML = '<a href="/a/status/2"><time>now</time></a><div data-testid="tweetText">Someone else</div>';
+    };
+    await assert.rejects(extractor.captureTexts(article, fast), /离开页面/);
+  } finally { dom.window.close(); }
+});
+
 test('copies complete destinations from shortened link labels in original and translated text', async () => {
   const destination = 'https://genome.ucsc.edu/cgi-bin/hgTracks?db=hs1&position=chr1%3A123986888-124109287';
   const display = 'genome.ucsc.edu/cgi-bin/hgTrac…';

@@ -1,6 +1,6 @@
 {
   "name": "x-image-text-translation-copy",
-  "version": "1.8.1-rc",
+  "version": "1.8.2-rc",
   "private": true,
   "scripts": {
     "test": "node --test tests/*.test.js",
