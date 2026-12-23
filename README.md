@@ -2,7 +2,7 @@
 
 Chrome 扩展，在 X 推文底部添加复制与 GIF 按钮。把页面译文、原文、原图和出处一起复制到聊天窗口或文档，也可以下载 MP4，或把视频和动图制作成 GIF。
 
-本地测试版 **1.9.0-rc** · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
+当前正式版 **1.9.0** · [下载插件 ZIP](https://github.com/YanagionSabigi/x-media-copy/releases/download/v1.9.0/x-media-copy-1.9.0.zip) · [发布说明与校验文件](https://github.com/YanagionSabigi/x-media-copy/releases/tag/v1.9.0) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
 
 长按复制按钮可手动指定合图方向或网格。长按 GIF 按钮可选择「无损 GIF」或「循环节 GIF」。直接点击和原有快捷键保持不变。
 
@@ -10,7 +10,7 @@ Chrome 扩展，在 X 推文底部添加复制与 GIF 按钮。把页面译文�
 
 需要 Chrome 116 或以上版本，以及能正常访问 X 的网络环境。
 
-1. 将 `x-media-copy-1.9.0-rc.zip` 解压到准备长期保留的文件夹。
+1. 下载并解压 `x-media-copy-1.9.0.zip`，将文件夹放在准备长期保留的位置。安装只需插件 ZIP，`upstream-sources` 归档供源码分发与构建使用。
 2. 在 Chrome 地址栏输入 `chrome://extensions`，打开右上角的「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 4. 打开或刷新 `https://x.com/`、`https://twitter.com/` 页面。
