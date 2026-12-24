@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "X 图文复制与媒体下载",
   "version": "1.9.1",
-  "version_name": "1.9.1-rc",
+  "version_name": "1.9.1-rc.2",
   "description": "复制译文、原文与原图并点赞，支持仅图片、静态合图、自定义 GIF 和动静切片合成。",
   "minimum_chrome_version": "116",
   "permissions": [

@@ -46,6 +46,42 @@
   const maxSamples = limits.seconds * 120 + 1;
   const modes = Object.freeze(['slim', 'source', 'compact', 'custom', 'mosaic']);
 
+  // X can transcode each moving slice at a different resolution, while
+  // photos arrive at orig size. Reconstruct each row from aspect ratios.
+  function mosaicLayout(inputs, columns) {
+    if (!Number.isInteger(columns) || columns < 1 || inputs.length < 2 || inputs.length > 20 ||
+        inputs.length % columns || !inputs.some(input => input.fps)) throw new Error('动图布局与素材数量不匹配');
+    const rows = [];
+    let targetWidth = 0;
+    for (let i = 0; i < inputs.length; i += columns) {
+      const tiles = inputs.slice(i, i + columns);
+      const aspect = tiles.reduce((sum, tile) => sum + tile.width / tile.height, 0);
+      // Keep the sharpest moving tile at its native size. A large still
+      // should never multiply the work required to encode every frame.
+      for (const tile of tiles) if (tile.fps) targetWidth = Math.max(targetWidth, tile.height * aspect);
+      rows.push({ tiles, aspect });
+    }
+    const width = Math.round(targetWidth), placements = [];
+    let height = 0;
+    for (const row of rows) {
+      const rowHeight = Math.max(1, Math.round(targetWidth / row.aspect));
+      let x = 0, edge = 0;
+      for (const tile of row.tiles) {
+        // Round cumulative edges so no gap opens up at fractional widths.
+        edge += (tile.width / tile.height) / row.aspect;
+        const right = Math.round(width * edge);
+        if (right <= x) throw new Error('切片宽度过小，请更换动图布局');
+        placements.push({ x, y: height, width: right - x, height: rowHeight });
+        x = right;
+      }
+      height += rowHeight;
+    }
+    if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 32767) || width * height > limits.framePixels) {
+      throw new Error('合成 GIF 单帧尺寸超过处理上限');
+    }
+    return { width, height, placements };
+  }
+
   // A single moving layer drives the graph. Stills never supply timestamps.
   function renderPlan(inputs, layout, { colors, fps }) {
     if (![128, 256].includes(colors) || ![0, 10, 15, 30, 60].includes(fps)) throw new Error('GIF 参数无效');
@@ -59,14 +95,19 @@
     const files = inputs.flatMap(input => ['-i', input.file]);
     const index = inputs.indexOf(master);
     const graph = [];
+    function fit(i) {
+      const tile = placements?.[i], input = inputs[i];
+      if (!tile || (tile.width === input.width && tile.height === input.height)) return '';
+      return ',scale=' + tile.width + ':' + tile.height + ':flags=lanczos,setsar=1';
+    }
     let chain = '[' + index + ':v:0]setpts=PTS-STARTPTS';
     if (resample) chain += ',fps=' + rate + ':round=near:eof_action=pass';
     if (inputs.length > 1) {
       const origin = placements[index];
-      chain += ',format=rgb24,pad=' + [width, height, origin.x, origin.y].join(':') + ':color=white';
+      chain += fit(index) + ',format=rgb24,pad=' + [width, height, origin.x, origin.y].join(':') + ':color=white';
       inputs.forEach((input, i) => {
         if (i === index) return;
-        graph.push(chain + '[base' + i + ']', '[' + i + ':v:0]setpts=PTS-STARTPTS[layer' + i + ']');
+        graph.push(chain + '[base' + i + ']', '[' + i + ':v:0]setpts=PTS-STARTPTS' + fit(i) + '[layer' + i + ']');
         const { x, y } = placements[i];
         chain = '[base' + i + '][layer' + i + ']overlay=' + x + ':' + y + ':format=rgb:eof_action=repeat';
       });
@@ -208,7 +249,7 @@
     if (!Array.isArray(result.streams) || !result.streams.length) throw new Error('媒体没有可解码的视频流');
     return result;
   }
-  const api = { limits, preset, modes, renderPlan, maxSamples, validate, parseProbe, argumentsFor, paletteArguments, parseProbeOutput, sampleArguments, timelineArguments, compactWindow, compactTiming };
+  const api = { limits, preset, modes, mosaicLayout, renderPlan, maxSamples, validate, parseProbe, argumentsFor, paletteArguments, parseProbeOutput, sampleArguments, timelineArguments, compactWindow, compactTiming };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.XCopyGif = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

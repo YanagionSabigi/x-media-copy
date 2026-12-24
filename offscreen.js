@@ -71,7 +71,7 @@ async function mosaicPlan(ffmpeg, signal, info, settings) {
       inputs.push({ ...gif.parseProbe(await probe(ffmpeg, file, name + '.json'), size), file });
     }
   }
-  const layout = globalThis.XCopyImageMerge.chooseLayout(inputs, settings.columns);
+  const layout = gif.mosaicLayout(inputs, settings.columns);
   return gif.renderPlan(inputs, layout, settings);
 }
 export async function convertGif({ jobId, url, testBytes, gifMode = 'slim', settings }) {

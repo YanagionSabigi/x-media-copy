@@ -57,7 +57,7 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
         const checks=[];
         for(const [name,fps,colors,tiles,frames,width,height] of [
           ['custom',15,128,null,15,96,64],['cap',60,256,null,30,96,64],['fast',60,256,null,60,96,64],
-          ['single',0,256,[photo,motion],30,191,64],['multi',10,256,[photo,motion,motion,photo],10,192,128]
+          ['single',0,256,[photo,motion],30,191,64],['multi',10,256,[photo,motion,motion,photo],10,191,128]
         ]) {
           const result=await convertGif({jobId:name,testBytes:(name==='fast'?fast:main).slice(),gifMode:tiles?'mosaic':'custom',settings:{colors,fps,tiles,columns:2}});
           if(result.frames!==frames || result.width!==width || result.height!==height || Math.abs(result.duration-1)>.011)throw Error(name+JSON.stringify(result));
@@ -73,6 +73,38 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
           }
           checks.push({name,frames,width,height,bytes:result.size});
         }
+        // The old unscaled layout left white below the two video tiles and
+        // moved the middle stripe twice as far down as its neighbours.
+        async function stripe(width,height,file) {
+          const filter='color=black:size='+width+'x'+height+':rate=10:duration=0.5,drawbox=x=0:y=ih/4:w=iw:h=ih/4:color=red:t=fill';
+          if(await encoder.exec(['-f','lavfi','-i',filter,'-c:v','mpeg4',file])) throw Error('stripe fixture encode');
+          return encoder.readFile(file);
+        }
+        const left=await stripe(48,72,'left.mp4'), right=await stripe(64,96,'right.mp4');
+        const slice=new OffscreenCanvas(66,192), paint=slice.getContext('2d');
+        paint.fillStyle='black';paint.fillRect(0,0,66,192);
+        paint.fillStyle='red';paint.fillRect(0,48,66,48);
+        const middle=await slice.convertToBlob();
+        globalThis.fetch=(url,...args)=>url===photo.url?Promise.resolve(new Response(middle)):
+          url===motion.url?Promise.resolve(new Response(right.slice())):originalFetch(url,...args);
+        const joined=await convertGif({jobId:'stripes',testBytes:left,gifMode:'mosaic',
+          settings:{colors:256,fps:0,tiles:[motion,photo,motion],columns:3}});
+        if(joined.frames!==5 || joined.width!==161 || joined.height!==96)throw Error('Unequal slices '+JSON.stringify(joined));
+        const decoder=new ImageDecoder({data:await(await fetch(joined.url)).arrayBuffer(),type:'image/gif'});
+        const pixels=new OffscreenCanvas(161,96).getContext('2d',{willReadFrequently:true});
+        for(let frameIndex=0;frameIndex<5;frameIndex++){
+          const {image}=await decoder.decode({frameIndex});
+          pixels.drawImage(image,0,0);image.close();
+          for(const y of [19,28,43,52,95]){
+            const line=pixels.getImageData(0,y,161,1).data;
+            for(let x=0;x<161;x++){
+              const expected=y>=24 && y<48?255:0;
+              if(Math.abs(line[x*4]-expected)>35 || line[x*4+1]>35 || line[x*4+2]>35)throw Error('Mismatch at '+[frameIndex,x,y]);
+            }
+          }
+        }
+        decoder.close();
+        checks.push({name:'aligned strips',frames:joined.frames,width:joined.width,height:joined.height});
         return checks;
       }finally{globalThis.fetch=originalFetch;encoder.terminate();}
     })()`));

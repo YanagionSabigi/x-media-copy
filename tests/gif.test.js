@@ -1,6 +1,45 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const gif = require('../gif.js');
+const mixedSlices = [
+  { file: 'left.mp4', width: 720, height: 1278, duration: 1, fps: 30 },
+  { file: 'middle.png', width: 651, height: 2451 },
+  { file: 'right.mp4', width: 720, height: 1192, duration: 1, fps: 30 }
+];
+test('mixed resolution animation strips align both joins at every scanline', () => {
+  const layout = gif.mosaicLayout(mixedSlices, 3);
+  assert.deepEqual(layout, {width:1831, height:1278, placements:[
+    {x:0,y:0,width:720,height:1278}, {x:720,y:0,width:339,height:1278}, {x:1059,y:0,width:772,height:1278}
+  ]});
+  const plan = gif.renderPlan(mixedSlices, layout, {colors:256, fps:0});
+  for (const args of [plan.palette, plan.output]) {
+    const graph = args[args.indexOf('-filter_complex') + 1];
+    assert.match(graph, /scale=339:1278/);
+    assert.match(graph, /scale=772:1278/);
+    assert.match(graph, /overlay=1059:0/);
+    assert.doesNotMatch(graph, /fps=/);
+  }
+});
+test('vertical strips preserve proportions and a taller still never sets the output resolution', () => {
+  const tiles = mixedSlices.map(t => ({...t,width:t.height,height:t.width}));
+  const layout = gif.mosaicLayout(tiles, 1);
+  assert.equal(layout.width,1278);
+  assert.equal(layout.height,1831);
+  assert.deepEqual(layout.placements.map(p=>p.y), [0,720,1059]);
+});
+test('mixed grids align proportional cuts, keep equal-size slices untouched and reject invalid layouts', () => {
+  const tiles = [{width:80,height:60,fps:20}, {width:80,height:120}, {width:160,height:80}, {width:40,height:40}];
+  const layout = gif.mosaicLayout(tiles, 2);
+  assert.deepEqual(layout.placements, [
+    {x:0,y:0,width:80,height:60},{x:80,y:0,width:40,height:60},
+    {x:0,y:60,width:80,height:40},{x:80,y:60,width:40,height:40}
+  ]);
+  assert.throws(()=>gif.mosaicLayout(tiles,3),/布局/);
+  assert.throws(()=>gif.mosaicLayout(tiles,0),/布局/);
+  const original = [{width:95,height:64},{width:96,height:64,fps:20,duration:1}];
+  const plan = gif.renderPlan(original, gif.mosaicLayout(original,2), {colors:256,fps:0});
+  assert.doesNotMatch(plan.output.join(' '),/,scale=/);
+});
 test('GIF accepts 20 second 1080p60 and 4K60 sources within per-frame and file limits', () => {
   assert.doesNotThrow(() => gif.validate({ size: 100000, width: 800, height: 640, duration: 3, fps: 24 }));
   assert.doesNotThrow(() => gif.validate({ size: 100 * 1024 ** 2, width: 1920, height: 1080, duration: 20, fps: 60 }));
