@@ -137,6 +137,22 @@
 .x-copy-menu .x-copy-layouts .x-copy-hint { display: inline; margin-left: 8px; }
 .x-copy-menu .x-copy-grid-icon { display: grid; gap: 1px; flex: none; width: 23px; height: 18px; color: var(--menu-blue); }
 .x-copy-menu .x-copy-grid-icon i { border-radius: 1px; background: currentColor; }
+.x-copy-menu .x-copy-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 6px; }
+.x-copy-menu .x-copy-fields select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 6px;
+  font: inherit;
+  color: var(--menu-fg);
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.x-copy-menu .x-copy-fields select:disabled { color: var(--menu-muted); cursor: default; }
+.x-copy-menu .x-copy-estimate { padding: 7px 8px; font-size: 12px; color: var(--menu-muted); }
+.x-copy-menu .x-copy-run { justify-content: center; background: var(--menu-hover); color: var(--menu-blue); }
+.x-copy-menu .x-copy-run:enabled:hover { background: var(--menu-blue); color: var(--menu-bg); }
 .x-copy-toast {
   position: fixed;
   z-index: 2147483647;

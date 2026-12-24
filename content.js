@@ -625,7 +625,10 @@
       if (contextError(error)) throw error;
       status = "unconfirmed";
     }
-    const message = {
+    const message = data.imagesOnly ? {
+      liked: '已复制原图并点赞', 'already-liked': '已复制原图（该帖已点赞）',
+      unavailable: '已复制原图，未找到点赞按钮', unconfirmed: '已复制原图，未能确认点赞'
+    }[status] : {
       liked: data.textOnly ? '已复制译文、原文和出处链接，并已点赞（未触发媒体下载）' : '已复制贴文和出处链接，并已点赞',
       "already-liked": data.textOnly ? '已复制译文、原文和出处链接（该帖已点赞；未触发媒体下载）' : '已复制贴文和出处链接（该帖已点赞）',
       unavailable: data.textOnly ? '已复制译文、原文和出处链接；未找到可用的点赞按钮（未触发媒体下载）' : '已复制贴文和出处链接；未找到可用的点赞按钮',
@@ -634,7 +637,7 @@
     if (task?.ready === undefined) reportStatus(message + (imageCount ? (merging ? '（含 1 张合成图）' : `（含 ${imageCount} 张原图）`) : ''), status === "unavailable" || status === "unconfirmed");
     await reportDownloads(message);
   }
-  async function handleCopy(article, button, { textOnly = false, mergePhotos = false, includeTranslation = true, columns } = {}) {
+  async function handleCopy(article, button, { textOnly = false, imagesOnly = false, mergePhotos = false, includeTranslation = true, columns } = {}) {
     await runButtonCopy(button, async (release, report) => {
       let imageRead;
       try {
@@ -646,6 +649,11 @@
         if (!postUrl) throw new Error('未读取到帖子链接，请在原帖上重试');
         const getArticle = () => findPost(postUrl) || article;
         const originalPhotos = textOnly ? [] : getMedia(article, postUrl).filter(item => item.type === 'photo');
+        if (imagesOnly) {
+          if (!originalPhotos.length) throw new Error('没有可复制的静态原图');
+          return await copyAndLike({ imagesOnly, media: originalPhotos, postUrl: '', original: '', translation: '' },
+            postUrl, epoch, release, report);
+        }
         if (!textOnly && (!mergePhotos || originalPhotos.length < 2)) imageRead = startImageRead(originalPhotos, postUrl, epoch);
         const texts = await extractor.captureTexts(article, { cachedOriginal: originals.get(postUrl), getArticle, includeTranslation });
         assertPage(epoch);
@@ -662,8 +670,9 @@
     }, article);
   }
   function convertible(item) { return item.type === 'video' || item.type === 'animated_gif'; }
-  async function handleGif(article, button, gifMode) {
-    const gifLabel = { compact: '精简 GIF', source: '源视频 GIF', slim: '瘦身 GIF' }[gifMode];
+  const mediaSignature = items => JSON.stringify(items.map(item => [item.type, item.id || item.url || item.poster]));
+  async function handleGif(article, button, gifMode, settings, expected) {
+    const gifLabel = { custom: '自定义 GIF', mosaic: '合并动图', compact: '精简 GIF', source: '源视频 GIF', slim: '瘦身 GIF' }[gifMode];
     await runButtonCopy(button, async (release, report) => {
         assertContext();
         checkNavigation();
@@ -679,8 +688,10 @@
         if (extractor.postUrl(getArticle()) !== postUrl) throw new Error('帖子已离开页面，请在原帖上重试');
         rememberOriginal(postUrl, texts.original);
         const allMedia = getMedia(getArticle(), postUrl).map((item, index) => ({ ...item, mediaIndex: index }));
-        let media = allMedia.filter(convertible);
-        const photos = allMedia.filter(item => item.type === 'photo');
+        if (expected && mediaSignature(allMedia) !== expected) throw new Error('帖子媒体已变化，请重新选择制作方式');
+        const mosaic = gifMode === 'mosaic';
+        let media = mosaic ? allMedia : allMedia.filter(convertible);
+        const photos = mosaic ? [] : allMedia.filter(item => item.type === 'photo');
         if (!media.length) throw new Error('当前帖子没有可转换的视频或动图');
         await clipboard.writeText({ ...texts, postUrl });
         const task = startGifTask(texts, postUrl, photos);
@@ -691,7 +702,7 @@
         // the page is hidden while resolving its original MP4 address.
         const downloadPromise = (async () => {
           if (media.some(item => !item.url)) media = await send({ type: 'resolveMedia', media });
-          const jobs = await send({ type: 'downloadMedia', format: 'gif', gifMode, postId, media });
+          const jobs = await send({ type: 'downloadMedia', format: 'gif', gifMode, postId, media, ...(settings && { settings }) });
           trackGifJobs(task, jobs);
           return jobs;
         })();
@@ -722,18 +733,23 @@
     globalThis.XCopyActionMenu.bind(button, () => {
       const postUrl = extractor.postUrl(article);
       const photoUrls = () => getMedia(article, postUrl).filter(item => item.type === 'photo').map(item => item.url);
-      const photos = kind === 'copy' ? photoUrls() : [];
-      return { kind, count: photos.length, select(action) {
+      const attachments = getMedia(article, postUrl);
+      const photos = attachments.filter(item => item.type === 'photo').map(item => item.url);
+      const motion = attachments.filter(convertible);
+      const players = [...article.querySelectorAll('video')].filter(node => extractor.owns(article, node));
+      return { kind, count: photos.length, motion, players, select(action) {
         if (!button.isConnected || !postUrl || extractor.postUrl(article) !== postUrl) {
           toast('帖子已离开页面，请在原帖上重试', true);
           return;
         }
+        if (typeof action === 'object') return void handleGif(article, button, action.mode, action.settings, mediaSignature(attachments));
         if (kind === 'gif') return void handleGif(article, button, action);
         if (action === 'text') return void handleCopy(article, button, { textOnly: true });
         if (photos.join('\n') !== photoUrls().join('\n')) {
           toast('图片列表已变化，请重新选择合图方式', true);
           return;
         }
+        if (action === 'images') return void handleCopy(article, button, { imagesOnly: true });
         void handleCopy(article, button, { mergePhotos: true, columns: action === 'auto' ? undefined : action });
       } };
     });
@@ -756,7 +772,7 @@
       const label = document.createElement('span');
       label.textContent = 'GIF';
       button.append(svg, label);
-      button.title = '点击制作瘦身 GIF，长按或按 ↓ 选择无损 GIF（Alt）或循环节 GIF（Shift）';
+      button.title = '点击制作瘦身 GIF，长按或按 ↓ 选择无损 GIF（Alt）、循环节 GIF（Shift）或自定义色数和帧率';
       button.setAttribute('aria-label', button.title);
       bindActionMenu(article, button, 'gif');
       button.addEventListener('click', event => {

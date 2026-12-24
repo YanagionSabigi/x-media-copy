@@ -34,6 +34,49 @@ async function waitFor(fn, timeout = 20000) { const start = Date.now(); while (D
   await waitFor(() => evaluate('location.protocol === "chrome-extension:" && !!globalThis.chrome?.runtime?.id'));
   const status = await evaluate(`(async()=>{ const response=await chrome.runtime.sendMessage({type:'getJobs'}); return {id:chrome.runtime.id, background:response, version:chrome.runtime.getManifest().version}; })()`);
   console.log(JSON.stringify({ status, extensionId }));
+  if (process.argv.includes('--custom')) {
+    console.log(await evaluate(`(async()=>{
+      const {FFmpeg}=await import('./vendor/ffmpeg/index.js');
+      const {convertGif}=await import('./offscreen.js');
+      const encoder=new FFmpeg(), originalFetch=fetch;
+      try {
+        await encoder.load({classWorkerURL:chrome.runtime.getURL('vendor/ffmpeg/worker.js'),coreURL:chrome.runtime.getURL('vendor/core/ffmpeg-core.js'),wasmURL:chrome.runtime.getURL('vendor/core/ffmpeg-core.wasm')});
+        async function video(rate, seconds) {
+          const file=rate+'.mp4';
+          if(await encoder.exec(['-f','lavfi','-i','testsrc=size=96x64:rate='+rate+':duration='+seconds,'-c:v','mpeg4',file])) throw Error('fixture encode');
+          return encoder.readFile(file);
+        }
+        const main=await video(30,1), other=await video(12,0.5), fast=await video(60,1);
+        const canvas=new OffscreenCanvas(95,64), ctx=canvas.getContext('2d');
+        ctx.fillStyle='#ff0099';ctx.fillRect(0,0,95,64);
+        const still=await canvas.convertToBlob();
+        const photo={type:'photo',url:'https://pbs.twimg.com/media/A?format=png&name=orig'};
+        const motion={type:'animated_gif',url:'https://video.twimg.com/tweet_video/A.mp4'};
+        globalThis.fetch=(url,...args)=>url===photo.url?Promise.resolve(new Response(still)):
+          url===motion.url?Promise.resolve(new Response(other.slice())):originalFetch(url,...args);
+        const checks=[];
+        for(const [name,fps,colors,tiles,frames,width,height] of [
+          ['custom',15,128,null,15,96,64],['cap',60,256,null,30,96,64],['fast',60,256,null,60,96,64],
+          ['single',0,256,[photo,motion],30,191,64],['multi',10,256,[photo,motion,motion,photo],10,192,128]
+        ]) {
+          const result=await convertGif({jobId:name,testBytes:(name==='fast'?fast:main).slice(),gifMode:tiles?'mosaic':'custom',settings:{colors,fps,tiles,columns:2}});
+          if(result.frames!==frames || result.width!==width || result.height!==height || Math.abs(result.duration-1)>.011)throw Error(name+JSON.stringify(result));
+          if(tiles){
+            const decoder=new ImageDecoder({data:await(await fetch(result.url)).arrayBuffer(),type:'image/gif'});
+            for(let frameIndex=0;frameIndex<frames;frameIndex++){
+              const {image}=await decoder.decode({frameIndex});
+              ctx.drawImage(image,0,0);image.close();
+              const [r,g,b]=ctx.getImageData(94,20,1,1).data;
+              if(r<220 || g>30 || b<100)throw Error('Lost still at '+frameIndex+' '+[r,g,b]);
+            }
+            decoder.close();
+          }
+          checks.push({name,frames,width,height,bytes:result.size});
+        }
+        return checks;
+      }finally{globalThis.fetch=originalFetch;encoder.terminate();}
+    })()`));
+  }
   if (process.argv.includes('--compact') || process.argv.includes('--e2e')) {
     const compact = await evaluate(`(async()=>{
       const {FFmpeg}=await import('./vendor/ffmpeg/index.js');

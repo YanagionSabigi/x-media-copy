@@ -4,6 +4,19 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
+test('only images writes no plain text, with native PNG for a single original', async () => {
+  let written;
+  class ClipboardItem { constructor(formats) { this.formats = formats; } }
+  const sandbox = vm.createContext({Blob, fetch, ClipboardItem, XCopyCore:require('../core.js'), navigator:{clipboard:{write:async items=>written=items}}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../clipboard.js'),'utf8'),sandbox);
+  const image = {dataUrl:'data:image/png;base64,iVBORw0KGgo='};
+  await sandbox.XCopyClipboard.writeText({imagesOnly:true, images:[image]});
+  assert.deepEqual(Object.keys(written[0].formats), ['text/html','image/png']);
+  await sandbox.XCopyClipboard.writeText({imagesOnly:true, images:[image,image]});
+  assert.deepEqual(Object.keys(written[0].formats), ['text/html']);
+  assert.equal((await written[0].formats['text/html'].text()).match(/<img /g).length, 2);
+});
+
 test('local-file merged copy writes mixed HTML and text without a competing native image',async()=>{
   let written;class ClipboardItem {constructor(formats){this.formats=formats;}}
   const image={dataUrl:'data:image/png;base64,AAAA'};

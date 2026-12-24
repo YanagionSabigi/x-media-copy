@@ -209,6 +209,31 @@ test('the default slim GIF recipe serializes conversions and deduplicates identi
   assert.equal(conversions.length, 3);
 });
 
+test('mixed GIF jobs validate tile URLs, keep order and distinguish layouts and settings', async () => {
+  const conversions = [];
+  const {service} = setup({convert: async message => {
+    if (message.type === 'convertGif') conversions.push(message);
+    return {ok:true, url:'blob:chrome-extension://extension/test'};
+  }});
+  const photo = {type:'photo', url:'https://pbs.twimg.com/media/ONE.png'};
+  const motion = {type:'video', url:'https://video.twimg.com/ext_tw_video/11/a.mp4'};
+  const media = [photo,motion,{...motion,url:'https://video.twimg.com/ext_tw_video/12/b.mp4'}];
+  const settings = {colors:256, fps:15, columns:3};
+  const request = {type:'downloadMedia', postId:'123', format:'gif', gifMode:'mosaic', media, settings};
+  for (const change of [{columns:2},{colors:16},{fps:99}]) {
+    await assert.rejects(service.handle({...request, settings:{...settings,...change}},page));
+  }
+  await assert.rejects(service.handle({...request, media:[photo,motion,{type:'photo',url:'https://example.com/x.png'}]}, page));
+  const jobs = await service.handle(request,page);
+  assert.equal(jobs.length,1);
+  assert.equal((await service.handle(request,page))[0].id, jobs[0].id);
+  for (const change of [{columns:1},{fps:10},{colors:128}]) {
+    const [other] = await service.handle({...request,settings:{...settings,...change}},page);
+    assert.notEqual(other.id,jobs[0].id);
+  }
+  assert.deepEqual(conversions[0].settings.tiles.map(t=>t.url),[originalUrl('ONE'),motion.url,media[2].url]);
+});
+
 test('ordinary X animation downloads retain source frames while the GIF button can choose slim', async () => {
   const conversions = [];
   const started = Promise.withResolvers();

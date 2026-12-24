@@ -24,7 +24,78 @@
     return node;
   }
 
-  function show(anchor, { kind, count, select }, keyboard) {
+  // Observe frames the page is presenting already. Never play, seek, or fetch.
+  const measured = new WeakMap();
+  function preview(video) {
+    // A cross-origin player can be displayed but may not allow pixel reads.
+    try {
+      const ctx = new OffscreenCanvas(32, 18).getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, 32, 18);
+      const rgba = ctx.getImageData(0, 0, 32, 18).data;
+      const values = [];
+      for (let i = 0; i < rgba.length; i += 4) {
+        values.push((rgba[i] >> 4) * 256 + (rgba[i + 1] >> 4) * 16 + (rgba[i + 2] >> 4));
+      }
+      return values;
+    } catch { return null; }
+  }
+  function observeRate(video, signal, update, sample = false) {
+    if (!video?.requestVideoFrameCallback) return;
+    const source = () => video.currentSrc + '|' + video.poster;
+    const key = source(), cached = measured.get(video);
+    if (cached?.key === key) {
+      update(cached.fps, cached.complexity);
+      if (!sample || cached.complexity !== undefined) return;
+    }
+    let first, handle, pixels, attempts = 0;
+    function frame(_, meta) {
+      if (signal.aborted || key !== source()) return;
+      if (!first || meta.mediaTime <= first.mediaTime) {
+        first = meta;
+        if (sample && !attempts) pixels = preview(video);
+      }
+      const frames = meta.presentedFrames - first.presentedFrames;
+      if (frames >= 4) {
+        const fps = frames / (meta.mediaTime - first.mediaTime);
+        if (fps > 0 && fps <= 240) {
+          const later = pixels && preview(video);
+          let complexity;
+          if (later) {
+            const changed = later.filter((value, i) => pixels[i] !== value).length / later.length;
+            complexity = Math.min(1, new Set(later).size / 256) * .4 + changed * .6;
+          }
+          measured.set(video, { key, fps, complexity });
+          update(fps, complexity);
+        }
+      } else if (++attempts < 16) handle = video.requestVideoFrameCallback(frame);
+    }
+    handle = video.requestVideoFrameCallback(frame);
+    signal.addEventListener('abort', () => video.cancelVideoFrameCallback?.(handle), { once: true });
+  }
+  // Remember a short cadence sample even if the player is paused by menu time.
+  document.addEventListener('playing', event => {
+    const video = event.target;
+    if (video.tagName === 'VIDEO' && video.closest('article')) {
+      observeRate(video, AbortSignal.timeout(3000), () => {});
+    }
+  }, true);
+  function estimate(sources, rate, colors) {
+    let low = 0, high = 0;
+    for (const source of sources) {
+      const { player } = source;
+      const width = source.width || player?.videoWidth, height = source.height || player?.videoHeight;
+      const duration = source.durationMs / 1000 || player?.duration;
+      const fps = rate || source.fps;
+      if (!width || !height || !Number.isFinite(duration) || duration <= 0 || !fps) return '';
+      const mib = width * height * Math.ceil(duration * fps) * Math.log2(colors) / 8 / 1048576;
+      low += mib * (.04 + .18 * (source.complexity ?? .2));
+      high += mib * (.32 + .6 * (source.complexity ?? .9));
+    }
+    // Rough range for sparse vs busy indexed frames, not a file-size bound.
+    const range = high < .1 ? '<0.1' : low.toFixed(1) + '–' + high.toFixed(1);
+    return '粗估' + (sources.length > 1 ? '合计' : '') + ' ' + range + ' MiB';
+  }
+  function show(anchor, { kind, count, motion = [], players = [], select }, keyboard) {
     dismiss?.();
     const menu = element('div', 'x-copy-menu');
     menu.dataset.xCopyUi = 'true';
@@ -53,17 +124,87 @@
         event.preventDefault();
         event.stopPropagation();
         close();
-        select(action);
+        select(typeof action === 'function' ? action() : action);
       });
       parent.append(button);
       items.push(button);
       return button;
     }
+    function settingsPanel(mosaic) {
+      const total = count + motion.length;
+      const title = element('div', 'x-copy-caption', mosaic ? '合并动图 · ' + total + ' 张' : '自定义 GIF · 原尺寸');
+      const status = element('span', '');
+      title.append(status);
+      const fields = element('div', 'x-copy-fields');
+      menu.append(title, fields);
+      function field(name, choices) {
+        const input = element('select', '');
+        input.setAttribute('aria-label', name);
+        for (const [text, value] of choices) input.add(new Option(text, value));
+        fields.append(input);
+        items.push(input);
+        return input;
+      }
+      const layout = mosaic && field('动图布局', layouts(total));
+      const colors = !mosaic && field('色数', [['256 色', 256], ['128 色', 128]]);
+      const multiple = motion.length > 1;
+      const rate = field('帧率', [[mosaic && multiple ? '自动帧率' : '原帧率', 0]]);
+      const hint = element('div', 'x-copy-estimate');
+      menu.append(hint);
+      const sources = motion.map((item, i) => ({ ...item, player: players.find(player =>
+        item.poster && item.poster === player.poster) || (players.length === motion.length ? players[i] : null) }));
+      function describe() {
+        if (mosaic) {
+          hint.textContent = multiple ? '按最长动图合成，短片结束后保留末帧' : '保留原帧时序，静图嵌入每一帧';
+          return;
+        }
+        const range = estimate(sources, Number(rate.value), Number(colors.value));
+        hint.textContent = range ? range + ' · 随画面变化' :
+          rate.options.length === 1 && !sources.every(s => s.fps) ? '播放几帧后可选帧率，未预下载' : '缺少尺寸或时长，暂无法估算大小';
+      }
+      function refresh() {
+        const known = sources.length && sources.every(s => s.fps);
+        const ceiling = known ? (mosaic ? Math.max : Math.min)(...sources.map(s => s.fps)) : 0;
+        status.textContent = known ? (multiple ? (mosaic ? '最高 ' : '最低 ') : '约 ') + Number(ceiling.toFixed(2)) + ' fps' : '';
+        const previous = rate.value;
+        rate.length = 1;
+        if (!mosaic || multiple) {
+          for (const fps of [10, 15, 30, 60]) {
+            if (known ? fps <= ceiling + .001 : mosaic) rate.add(new Option(fps + ' fps', fps));
+          }
+        }
+        rate.value = previous;
+        if (!rate.value) rate.value = '0';
+        rate.disabled = rate.length === 1;
+        describe();
+      }
+      refresh();
+      fields.addEventListener('change', describe);
+      for (const source of sources) {
+        observeRate(source.player, signal, (fps, complexity) => {
+          source.fps ||= fps;
+          source.complexity = complexity;
+          refresh();
+        }, !mosaic);
+        source.player?.addEventListener('loadedmetadata', describe, { signal });
+      }
+      const go = item(menu, mosaic ? '合并为 GIF' : '制作 GIF', () => ({
+        mode: mosaic ? 'mosaic' : 'custom',
+        settings: { fps: Number(rate.value), colors: mosaic ? 256 : Number(colors.value), ...(mosaic && { columns: Number(layout.value) }) }
+      }));
+      go.classList.add('x-copy-run');
+    }
     if (kind === 'gif') {
       item(menu, '无损 GIF', 'source', '原尺寸、原帧时序，最多 256 色', 'Alt');
       item(menu, '循环节 GIF', 'compact', '去片头黑幕，精简重复循环', 'Shift');
+      settingsPanel(false);
     } else {
       item(menu, '仅推文', 'text', '译文、原文和出处', 'Alt');
+      if (count) item(menu, '仅图片', 'images', '只复制 ' + count + ' 张静态原图');
+      if (motion.length && count + motion.length >= 2) settingsPanel(true);
+      if (count >= 2 || !motion.length) staticLayouts();
+    }
+    function staticLayouts() {
       const merge = item(menu, '合并图片', 'auto', count >= 2 ? '自动判断拼接方向' : '需要至少 2 张静态图片', 'Shift');
       if (count < 2) {
         merge.disabled = true;
@@ -117,17 +258,25 @@
     document.addEventListener('scroll', outside, { capture: true, signal });
     for (const name of ['resize', 'blur', 'pagehide']) window.addEventListener(name, () => close(), { signal });
     document.addEventListener('keydown', event => {
-      const index = items.indexOf(document.activeElement);
-      if (event.key === 'Tab') { close(true); return; }
+      const enabled = items.filter(input => !input.disabled);
+      const index = enabled.indexOf(document.activeElement);
+      if (event.key === 'Tab') {
+        const next = index + (event.shiftKey ? -1 : 1);
+        if (next < 0 || next >= enabled.length) { close(true); return; }
+        event.preventDefault();
+        enabled[next].focus();
+        return;
+      }
+      if (event.target.tagName === 'SELECT' && event.key !== 'Escape') return;
       if (!['Escape', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === 'Escape') return close(true);
       const back = event.key === 'ArrowUp' || event.key === 'ArrowLeft';
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
-        (index + (back ? -1 : 1) + items.length) % items.length;
-      items[next].focus({ preventScroll: true });
-      items[next].scrollIntoView?.({ block: 'nearest' });
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1 :
+        (index + (back ? -1 : 1) + enabled.length) % enabled.length;
+      enabled[next].focus({ preventScroll: true });
+      enabled[next].scrollIntoView?.({ block: 'nearest' });
     }, { capture: true, signal });
     if (keyboard) items[0].focus({ preventScroll: true });
   }

@@ -1073,6 +1073,78 @@ test('long press GIF choices match Alt and Shift without default slim download',
   }
 });
 
+test('only images ignores long text, translations, post URL and moving attachments', async () => {
+  const calls = [];
+  const setup = fixture(photoPost(1, '<video poster="https://pbs.twimg.com/tweet_video_thumb/TEST.jpg"></video><div data-testid="tweetText">Source</div><button id="more" data-testid="tweet-text-show-more-link">显示更多</button>'),
+    {clock:true, media:true, message: request => { calls.push(request); return imageResult(request); }});
+  try {
+    let expanded = false;
+    setup.document.querySelector('#more').onclick = () => { expanded = true; };
+    const menu = await longPress(setup, '.x-copy-post-button');
+    menu.querySelectorAll('button')[1].click(); await tick(30);
+    assert.equal(expanded, false);
+    assert.equal(setup.writes[0].plain, '');
+    assert.match(setup.writes[0].html, /^<div><img .*<\/div>$/);
+    assert.doesNotMatch(setup.writes[0].html, /Source|<a |x\.com/);
+    assert.equal(calls.some(request => request.type === 'downloadMedia'), false);
+    assert.equal(setup.likes.length, 1);
+  } finally { setup.dom.window.close(); }
+});
+
+test('custom GIF observes playback without downloading and hides rates above 24 fps', async () => {
+  const calls = [];
+  const setup = fixture(`<article><video src="https://video.twimg.com/ext_tw_video/11/a.mp4"></video>${link(1)}${bar}</article>`,
+    {clock:true, media:true, message: request => { calls.push(request); return []; }});
+  try {
+    const video = setup.document.querySelector('video');
+    Object.defineProperties(video, {videoWidth:{value:960}, videoHeight:{value:540}, duration:{value:3}});
+    let next;
+    video.requestVideoFrameCallback = fn => { next = fn; return 1; };
+    const menu = await longPress(setup, '.x-copy-gif-button');
+    const [colors, rate] = menu.querySelectorAll('select');
+    assert.deepEqual(Array.from(rate.options, option => option.value), ['0']);
+    for (let i = 0; i <= 4; i++) next(0, {presentedFrames:i, mediaTime:i / 24});
+    assert.deepEqual(Array.from(rate.options, option => option.value), ['0','10','15']);
+    assert.match(menu.textContent, /粗估.*MiB/);
+    assert.equal(calls.length, 0);
+    const estimate = menu.querySelector('.x-copy-estimate');
+    const previous = estimate.textContent;
+    colors.value = '128'; rate.value = '10';
+    rate.dispatchEvent(new setup.dom.window.Event('change', { bubbles:true }));
+    assert.notEqual(estimate.textContent, previous);
+    menu.querySelector('.x-copy-run').click(); await tick(30);
+    const request = calls.find(r => r.type === 'downloadMedia');
+    assert.equal(request.gifMode, 'custom');
+    assert.deepEqual({...request.settings}, {colors:128, fps:10});
+  } finally { setup.dom.window.close(); }
+});
+
+test('only the copy menu assembles mixed slices, in post order, without duplicate stills', async () => {
+  const calls = [];
+  const setup = fixture(`<article><video poster="https://pbs.twimg.com/tweet_video_thumb/A.jpg"></video><img src="https://pbs.twimg.com/media/B.jpg"><video poster="https://pbs.twimg.com/tweet_video_thumb/C.jpg"></video>${link(1)}${bar}</article>`,
+    {clock:true, media:true, stillOwnsText:async()=>true, message: request => {
+      calls.push(request);
+      if (request.type === 'downloadMedia') return [{id:'m',status:'complete',downloadId:2}];
+      if (request.type === 'getGifClipboardFiles') return [{fileUrl:'file:///C:/Downloads/X/1.gif',index:0}];
+      return [];
+    }});
+  try {
+    const gifMenu = await longPress(setup, '.x-copy-gif-button');
+    assert.doesNotMatch(gifMenu.textContent, /合并/);
+    const menu = await longPress(setup, '.x-copy-post-button');
+    const [layout, rate] = menu.querySelectorAll('select');
+    layout.value = '1'; rate.value = '15';
+    menu.querySelector('.x-copy-run').click(); await tick(50);
+    const request = calls.find(r => r.type === 'downloadMedia');
+    assert.equal(request.gifMode, 'mosaic');
+    assert.deepEqual({...request.settings}, {colors:256, fps:15, columns:1});
+    assert.deepEqual(Array.from(request.media, item => item.type), ['animated_gif','photo','animated_gif']);
+    assert.equal(calls.some(r => r.type === 'stageClipboardImages'), false);
+    assert.match(setup.writes.at(-1).html, /1\.gif/);
+    assert.equal(setup.writes.at(-1).html.match(/<img/g).length, 1);
+  } finally { setup.dom.window.close(); }
+});
+
 test('only-post menu action omits media and disables merge with fewer than two photos', async () => {
   const calls = [];
   const setup = fixture(photoPost(1,'<div data-testid="tweetText">Source</div><div data-testid="tweetText">译文</div>'),

@@ -17,7 +17,7 @@
     };
     row.append(node);
   }
-  const gifNames = { compact: '精简 GIF（原尺寸 / 原帧时序）', source: '源视频 GIF（源帧率 / 原尺寸）', slim: '瘦身 GIF（10 fps / 480 px / 128 色）' };
+  const gifNames = { mosaic: '合并动图', custom: '自定义 GIF', compact: '精简 GIF（原尺寸 / 原帧时序）', source: '源视频 GIF（源帧率 / 原尺寸）', slim: '瘦身 GIF（10 fps / 480 px / 128 色）' };
   function compactionText(details) {
     if (!details.analyzed) return '取样未完成，保留全部画面';
     if (!details.repeated && !details.blackSeconds) return '保留全部画面';
@@ -39,6 +39,12 @@
         const row = document.createElement('div'); row.className = 'job';
         const heading = document.createElement('p'); heading.textContent = `${format === 'gif' ? (gifNames[job.gifMode] || gifNames.slim) : '视频'} · ${job.postId} · ${labels[job.status] || job.status}`;
         row.append(heading);
+        if (job.output?.duration && job.status === 'complete') {
+          const { width, height, frames, duration, bytes } = job.output;
+          const details = document.createElement('small');
+          details.textContent = width + ' × ' + height + ' · ' + frames + ' 帧 · ' + duration.toFixed(2) + ' 秒 · ' + (bytes / 1048576).toFixed(2) + ' MiB';
+          row.append(details);
+        }
         if (job.stage) { const stage = document.createElement('small'); stage.textContent = job.stage; row.append(stage); }
         if (job.compaction && job.status === 'complete') {
           const details = document.createElement('small');
@@ -49,7 +55,7 @@
         if (['queued', 'converting', 'downloading'].includes(job.status)) button(row, '取消', () => send({ type: 'cancelJob', jobId: job.id }));
         else if (job.status === 'failed' || job.status === 'cancelled') {
           button(row, '重试', () => send({ type: 'retryJob', jobId: job.id }));
-          if (format === 'gif' && job.url) button(row, '下载原始 MP4', () => send({ type: 'retryMp4', jobId: job.id }));
+          if (format === 'gif' && job.url && job.gifMode !== 'mosaic') button(row, '下载原始 MP4', () => send({ type: 'retryMp4', jobId: job.id }));
         }
         if (job.status === 'complete' && job.downloadId) button(row, '在文件夹中显示', () => chrome.downloads.show(job.downloadId));
         list.append(row);

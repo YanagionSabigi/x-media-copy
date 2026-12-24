@@ -6,7 +6,18 @@ if (typeof importScripts === 'function') importScripts('media.js');
   const ACTIVE = new Set(['queued', 'converting', 'downloading']);
   const CAT_IDS = ['jfedfbgedapdagkghmgibemcoggfppbb', 'oohmdefbjalncfplafanlagojlakmjci'];
   const formatFor = job => job.format || (job.type === 'animated_gif' ? 'gif' : 'mp4');
-  const gifModeFor = job => ['source', 'compact'].includes(job.gifMode) ? job.gifMode : 'slim';
+  const gifModes = ['slim', 'source', 'compact', 'custom', 'mosaic'];
+  const gifModeFor = job => gifModes.includes(job.gifMode) ? job.gifMode : 'slim';
+  function conversionSettings(message, items) {
+    if (!['custom', 'mosaic'].includes(message.gifMode)) return;
+    const { colors, fps, columns } = message.settings || {};
+    if (message.format !== 'gif' || ![128, 256].includes(colors) || ![0, 10, 15, 30, 60].includes(fps)) throw new Error('GIF 参数无效');
+    if (message.gifMode === 'custom') return { colors, fps };
+    if (items.length < 2 || !Number.isInteger(columns) || columns < 1 || items.length % columns ||
+        !items.some(item => item && item.type !== 'photo')) throw new Error('动图布局与素材数量不匹配');
+    if (items.some(item => !item?.url)) throw new Error('未取得全部切片，请先播放动图再试');
+    return { colors, fps, columns, tiles: items.map(({ type, url }) => ({ type, url })) };
+  }
   function createService(api, dependencies = {}) {
     const request = dependencies.fetch || fetch;
     const now = dependencies.now || Date.now;
@@ -340,6 +351,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
       }
       const matched = media.matchCaptured(items, captured);
       return items.map(item => {
+        if (item.url || item.type === 'photo') return item;
         const match = matched.find(candidate => candidate.type === item.type && (candidate.id || candidate.poster) === (item.id || item.poster));
         return match ? { ...match, mediaIndex: item.mediaIndex } : item;
       });
@@ -361,10 +373,11 @@ if (typeof importScripts === 'function') importScripts('media.js');
         if (format === 'gif') {
           job.status = 'converting'; job.stage = '读取并转换 GIF'; await save(job);
           if (!current()) return;
-          const result = await offscreen({ type: 'convertGif', jobId: job.id, conversionId: `${job.id}:${generation}`, url: job.url, gifMode });
+          const result = await offscreen({ type: 'convertGif', jobId: job.id, conversionId: `${job.id}:${generation}`, url: job.url, gifMode, settings: job.settings });
           blobUrl = result.url;
           if (!blobUrl?.startsWith(`blob:chrome-extension://${api.runtime.id}/`)) throw new Error('转换器返回了无效文件');
           if (gifMode === 'compact' && current()) job.compaction = result.compaction;
+          if (current() && result.size) job.output = { bytes: result.size, frames: result.frames, duration: result.duration, width: result.width, height: result.height };
           url = blobUrl;
         }
         if (!current()) { if (blobUrl) await offscreen({ type: 'releaseBlob', jobId: job.id }); return; }
@@ -786,23 +799,28 @@ if (typeof importScripts === 'function') importScripts('media.js');
       if (message.type === 'downloadMedia' && kind === 'page') {
         if (!/^\d{1,30}$/.test(message.postId) || !Array.isArray(message.media) || message.media.length > media.MAX_MEDIA) throw new Error('帖子或媒体列表无效');
         if (message.format !== undefined && !['gif', 'mp4'].includes(message.format)) throw new Error('下载格式无效');
-        if (message.gifMode !== undefined && !['slim', 'source', 'compact'].includes(message.gifMode)) throw new Error('GIF 模式无效');
-        const selected = message.media.map((source, index) => {
+        if (message.gifMode !== undefined && !gifModes.includes(message.gifMode)) throw new Error('GIF 模式无效');
+        const items = message.media.map((source, index) => {
           const item = media.normalizeMedia(source);
           if (!item) return null;
           return { ...item, mediaIndex: Number.isInteger(source?.mediaIndex) && source.mediaIndex >= 0 && source.mediaIndex <= 999 ? source.mediaIndex : index };
-        }).filter(item => item && item.type !== 'photo');
+        });
+        const settings = conversionSettings(message, items);
+        const selected = items.filter(item => item && item.type !== 'photo');
+        if (settings?.tiles) selected.length = 1;
         const added = [];
         for (const item of selected) {
           const format = message.format || formatFor(item);
           const ordinaryAnimation = message.format === undefined && item.type === 'animated_gif';
           const gifMode = message.gifMode ?? (ordinaryAnimation ? 'source' : 'slim');
-          const existing = jobs.find(job => job.postId === message.postId && job.tabId === sender.tab.id && job.type === item.type && job.url === item.url && formatFor(job) === format && (format !== 'gif' || gifModeFor(job) === gifMode) && ACTIVE.has(job.status));
+          const existing = jobs.find(job => job.postId === message.postId && job.tabId === sender.tab.id && job.type === item.type && job.url === item.url && formatFor(job) === format &&
+            (format !== 'gif' || (gifModeFor(job) === gifMode && JSON.stringify(job.settings) === JSON.stringify(settings))) && ACTIVE.has(job.status));
           if (existing) { added.push({ ...existing }); continue; }
           jobs = jobs.filter(job => ACTIVE.has(job.status) || jobs.indexOf(job) >= jobs.length - 60);
           if (jobs.length >= 100) throw new Error('下载任务过多，请等待现有任务结束');
           const job = { id: crypto.randomUUID(), postId: message.postId, tabId: sender.tab.id, type: item.type, format, url: item.url, index: item.mediaIndex,
             ...(format === 'gif' ? { gifMode } : {}),
+            ...(settings && { settings }),
             status: item.url ? 'queued' : 'failed', error: item.url ? '' : '尚未取得该帖完整 MP4；请播放媒体后重试，或使用猫抓处理 HLS', createdAt: Date.now() };
           jobs.push(job); added.push({ ...job });
           await save(job);
@@ -827,6 +845,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
           job.generation = (job.generation || 0) + 1;
           job.status = 'queued'; job.error = ''; delete job.downloadId; delete job.fileUrl; delete job.compaction;
           if (message.type === 'retryMp4') job.format = 'mp4';
+          delete job.output;
           await save(job);
           schedule(job);
         }

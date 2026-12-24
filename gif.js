@@ -44,7 +44,46 @@
   const sampleWidth = 48, sampleHeight = 32, sampleBytes = sampleWidth * sampleHeight * 3;
   // Spatially reduce each source frame without resampling its timestamps.
   const maxSamples = limits.seconds * 120 + 1;
-  const modes = Object.freeze(['slim', 'source', 'compact']);
+  const modes = Object.freeze(['slim', 'source', 'compact', 'custom', 'mosaic']);
+
+  // A single moving layer drives the graph. Stills never supply timestamps.
+  function renderPlan(inputs, layout, { colors, fps }) {
+    if (![128, 256].includes(colors) || ![0, 10, 15, 30, 60].includes(fps)) throw new Error('GIF 参数无效');
+    const motion = inputs.filter(input => input.fps);
+    const master = motion.reduce((a, b) => a.duration >= b.duration ? a : b);
+    const maxRate = Math.max(...motion.map(input => input.fps));
+    const rate = Math.min(fps || maxRate, maxRate);
+    const resample = motion.length > 1 ? rate !== master.fps : rate < master.fps;
+    const { width, height, placements } = layout;
+    if (width * height > limits.framePixels) throw new Error('合成 GIF 单帧面积超过 4K 上限');
+    const files = inputs.flatMap(input => ['-i', input.file]);
+    const index = inputs.indexOf(master);
+    const graph = [];
+    let chain = '[' + index + ':v:0]setpts=PTS-STARTPTS';
+    if (resample) chain += ',fps=' + rate + ':round=near:eof_action=pass';
+    if (inputs.length > 1) {
+      const origin = placements[index];
+      chain += ',format=rgb24,pad=' + [width, height, origin.x, origin.y].join(':') + ':color=white';
+      inputs.forEach((input, i) => {
+        if (i === index) return;
+        graph.push(chain + '[base' + i + ']', '[' + i + ':v:0]setpts=PTS-STARTPTS[layer' + i + ']');
+        const { x, y } = placements[i];
+        chain = '[base' + i + '][layer' + i + ']overlay=' + x + ':' + y + ':format=rgb:eof_action=repeat';
+      });
+    }
+    graph.push(chain + '[frames]');
+    const prefix = graph.join(';') + ';[frames]';
+    const timing = ['-enc_time_base', '1:100'];
+    if (!resample && master.finalDelay) timing.push('-final_delay', String(master.finalDelay));
+    return {
+      duration: master.duration, fps: rate,
+      palette: [...files, '-filter_complex', prefix + 'palettegen=stats_mode=full:max_colors=' + colors,
+        '-frames:v', '1', '-update', '1', 'palette.png'],
+      output: [...files, '-i', 'palette.png', '-filter_complex', prefix + '[' + inputs.length +
+        ':v:0]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle', '-an', '-fps_mode', 'passthrough',
+        ...timing, '-gifflags', '+offsetting+transdiff', '-loop', '0', '-fs', String(limits.output), 'output.gif']
+    };
+  }
 
   function sampleArguments(input, output) {
     return ['-i', input, '-map', '0:v:0', '-an', '-vf', `scale=${sampleWidth}:${sampleHeight}:flags=area`,
@@ -169,7 +208,7 @@
     if (!Array.isArray(result.streams) || !result.streams.length) throw new Error('媒体没有可解码的视频流');
     return result;
   }
-  const api = { limits, preset, modes, maxSamples, validate, parseProbe, argumentsFor, paletteArguments, parseProbeOutput, sampleArguments, timelineArguments, compactWindow, compactTiming };
+  const api = { limits, preset, modes, renderPlan, maxSamples, validate, parseProbe, argumentsFor, paletteArguments, parseProbeOutput, sampleArguments, timelineArguments, compactWindow, compactTiming };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.XCopyGif = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

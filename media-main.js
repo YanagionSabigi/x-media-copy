@@ -37,7 +37,9 @@
     const candidates = (item.video_info?.variants || item.variants || []).filter(v => v.content_type === 'video/mp4' && validVideoUrl(v.url));
     candidates.sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
     const url = item.type === 'photo' ? originalImageUrl(item.media_url_https || item.url) : validVideoUrl(candidates[0]?.url || item.url);
+    const rate = Number(item.video_info?.frame_rate || item.video_info?.fps || item.fps);
     return { type: item.type, id: String(item.id_str || item.id || identity(poster) || identity(url)).slice(0, 100),
+      ...(rate > 0 && rate <= 240 && { fps: rate }),
       mediaKey: String(item.media_key || item.mediaKey || '').slice(0, 100), url, poster,
       bitrate: Number(candidates[0]?.bitrate || item.bitrate) || 0,
       width: Number(item.original_info?.width || item.width) || 0,
@@ -69,19 +71,19 @@
     return [...records.values()];
   }
   function collectDom(article, owns) {
-    const output = [], keys = new Set();
-    const add = item => {
+    const output = [], keys = new Set(), nodes = new Map();
+    const add = (item, node) => {
       const key = `${item.type}:${item.url || item.id || item.poster}`;
-      if (!keys.has(key)) { keys.add(key); output.push(item); }
+      if (!keys.has(key)) { keys.add(key); output.push(item); nodes.set(item, node); }
     };
     for (const img of article.querySelectorAll('img')) {
       if (!owns(article, img)) continue;
       const src = img.getAttribute('src') || '';
       const url = originalImageUrl(src);
-      if (url && !img.closest('[data-testid="videoPlayer"], [data-testid="card.wrapper"]')) add(normalizeMedia({ type: 'photo', url }));
+      if (url && !img.closest('[data-testid="videoPlayer"], [data-testid="card.wrapper"]')) add(normalizeMedia({ type: 'photo', url }), img);
       else if (/^https:\/\/pbs\.twimg\.com\/tweet_video_thumb\//.test(src)) {
         const id = identity(src);
-        if (id) add(normalizeMedia({ type: 'animated_gif', id, poster: src, url: `https://video.twimg.com/tweet_video/${id}.mp4` }));
+        if (id) add(normalizeMedia({ type: 'animated_gif', id, poster: src, url: `https://video.twimg.com/tweet_video/${id}.mp4` }), img);
       }
     }
     for (const video of article.querySelectorAll('video')) {
@@ -90,13 +92,14 @@
       const id = identity(poster);
       const gif = /^https:\/\/pbs\.twimg\.com\/tweet_video_thumb\//.test(poster);
       add(normalizeMedia({ type: gif ? 'animated_gif' : 'video', id, poster,
-        url: gif && id ? `https://video.twimg.com/tweet_video/${id}.mp4` : validVideoUrl(video.currentSrc || video.getAttribute('src') || video.querySelector('source')?.src) }));
+        url: gif && id ? `https://video.twimg.com/tweet_video/${id}.mp4` : validVideoUrl(video.currentSrc || video.getAttribute('src') || video.querySelector('source')?.src) }), video);
     }
     // An unloaded player still needs an explicit unresolved entry.
     for (const player of article.querySelectorAll('[data-testid="videoPlayer"]')) {
-      if (owns(article, player) && !player.querySelector('video, img[src*="tweet_video_thumb"]')) add(normalizeMedia({ type: 'video' }));
+      if (owns(article, player) && !player.querySelector('video, img[src*="tweet_video_thumb"]')) add(normalizeMedia({ type: 'video' }), player);
     }
-    return output.filter(Boolean);
+    // DOM fallback must preserve the interleaving of photos and players.
+    return output.sort((a, b) => nodes.get(a).compareDocumentPosition(nodes.get(b)) & 4 ? -1 : 1);
   }
   function matchCaptured(evidence, captured) {
     return evidence.map(item => {

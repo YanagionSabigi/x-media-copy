@@ -55,16 +55,18 @@
   async function writePayload(data, buildPayload, limit, limitMessage) {
     let staged;
     try {
+      const single = data.imagesOnly && data.images?.length === 1 && data.images[0].dataUrl ? data.images[0] : null;
       if (!data.mergedImage && !data.mergedImageFileUrl && inlineImagesTooLarge(data, buildPayload)) {
         staged = await stageImages(data.images, data.onStage);
         data = { ...data, images: staged.fileUrls.map(fileUrl => ({ fileUrl })) };
       }
       const payload = buildPayload(data);
       const formats = {
-        'text/plain': new Blob([payload.plain], { type: 'text/plain' }),
+        ...(!data.imagesOnly && { 'text/plain': new Blob([payload.plain], { type: 'text/plain' }) }),
         'text/html': new Blob([payload.html], { type: 'text/html' })
       };
       if (formats['text/html'].size > limit) throw new Error(limitMessage);
+      if (single) formats['image/png'] = await nativePng(single);
       data.beforeWrite?.();
       await navigator.clipboard.write([new ClipboardItem(formats)]);
     } catch (error) {
@@ -151,7 +153,7 @@
     }
     return result;
   }
-  async function writeImage(image) {
+  async function nativePng(image) {
     const source = await (await fetch(image.dataUrl)).blob();
     let png = source;
     if (source.type !== 'image/png') {
@@ -163,7 +165,10 @@
         png = await canvas.convertToBlob({ type: 'image/png' });
       } finally { bitmap.close(); }
     }
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    return png;
+  }
+  async function writeImage(image) {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': await nativePng(image) })]);
   }
   async function upgradeGifClipboard(data) {
     const payload = core.buildClipboardPayload(data);

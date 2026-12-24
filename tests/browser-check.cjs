@@ -40,10 +40,14 @@ let browser,socket;const startedAt=new Date().toISOString();
         window.XCopyMediaIndex = new Map([['2',Array.from({length:12},(_,i)=>({
           type:'photo',url:'https://pbs.twimg.com/media/Test'+i+'?format=png&name=orig'
         }))]]);
+        window.XCopyMediaIndex.set('3', [
+          {type:'animated_gif',url:'https://video.twimg.com/tweet_video/ABC.mp4',width:800,height:450,durationMs:3400,fps:30},
+          {type:'photo',url:'https://pbs.twimg.com/media/DEF.jpg'}
+        ]);
         return testWrites.length;
       })()`);
       for (const [name, selector, expected] of [
-        ['copy','#photo .x-copy-post-button',6], ['gif','#video .x-copy-gif-button',2]
+        ['copy','#photo .x-copy-post-button',7], ['gif','#video .x-copy-gif-button',3], ['mosaic','#video .x-copy-post-button',3]
       ]) {
         const position = await evaluate(`(() => {
           const button = document.querySelector('${selector}');

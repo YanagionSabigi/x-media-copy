@@ -43,7 +43,38 @@ async function probe(ffmpeg, filename, output) {
   catch { throw new Error(`无法读取视频信息（FFprobe 返回 ${code}，没有输出文件）`); }
   return gif.parseProbeOutput(code, result);
 }
-export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
+async function mosaicPlan(ffmpeg, signal, info, settings) {
+  let total = info.size, first = true;
+  const inputs = [];
+  for (const tile of settings.tiles) {
+    signal.throwIfAborted();
+    const name = 'tile' + inputs.length;
+    if (tile.type === 'photo') {
+      if (media.originalImageUrl(tile.url) !== tile.url) throw new Error('合图原图地址无效');
+      const blob = await originalBlob(tile.url, signal);
+      total += blob.size;
+      if (total > gif.limits.input) throw new Error('合成素材合计超过 128 MiB');
+      const bitmap = await createImageBitmap(blob);
+      const file = name + (blob.type === 'image/png' ? '.png' : '.jpg');
+      inputs.push({ width: bitmap.width, height: bitmap.height, file });
+      bitmap.close();
+      await ffmpeg.writeFile(file, new Uint8Array(await blob.arrayBuffer()));
+    } else if (first) {
+      inputs.push({ ...info, file: 'input.mp4' });
+      first = false;
+    } else {
+      const bytes = await downloadInput(tile.url, signal);
+      const size = bytes.length, file = name + '.mp4';
+      total += size;
+      if (total > gif.limits.input) throw new Error('合成素材合计超过 128 MiB');
+      await ffmpeg.writeFile(file, bytes);
+      inputs.push({ ...gif.parseProbe(await probe(ffmpeg, file, name + '.json'), size), file });
+    }
+  }
+  const layout = globalThis.XCopyImageMerge.chooseLayout(inputs, settings.columns);
+  return gif.renderPlan(inputs, layout, settings);
+}
+export async function convertGif({ jobId, url, testBytes, gifMode = 'slim', settings }) {
   if (active) throw new Error('已有 GIF 正在转换，请稍候');
   if (!gif.modes.includes(gifMode)) throw new Error('GIF 模式无效');
   const ffmpeg = new FFmpeg(), controller = new AbortController();
@@ -89,12 +120,20 @@ export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
         await ffmpeg.deleteFile('timeline.json').catch(() => {});
       }
     }
-    const paletteArgs = gif.paletteArguments('input.mp4', gifMode, window);
-    const outputArgs = gif.argumentsFor('input.mp4', 'output.gif', gifMode, window, info.finalDelay);
+    let plan;
+    if (gifMode === 'mosaic') {
+      stage = '读取切片并对齐动图时序'; notify(jobId, stage);
+      plan = await mosaicPlan(ffmpeg, controller.signal, info, settings);
+    } else if (gifMode === 'custom') {
+      plan = gif.renderPlan([{ ...info, file: 'input.mp4' }], info, settings);
+    }
+    const paletteArgs = plan?.palette || gif.paletteArguments('input.mp4', gifMode, window);
+    const outputArgs = plan?.output || gif.argumentsFor('input.mp4', 'output.gif', gifMode, window, info.finalDelay);
     stage = gifMode === 'slim' ? '分析瘦身 GIF 的调色板' : '分析原视频色彩'; notify(jobId, stage);
     const paletteCode = await ffmpeg.exec(paletteArgs, gif.limits.timeout);
     if (paletteCode !== 0) throw new Error('GIF 调色板生成失败');
-    stage = gifMode === 'source' ? '按原尺寸和源帧率制作 GIF' :
+    stage = plan ? '制作 GIF · ' + settings.colors + ' 色 · ' + Number(plan.fps.toFixed(2)) + ' fps' :
+      gifMode === 'source' ? '按原尺寸和源帧率制作 GIF' :
       gifMode === 'compact' ? '按原尺寸和帧时序制作精简 GIF' : `制作瘦身 GIF：${gif.preset.fps} fps / 最宽 ${gif.preset.maxWidth} px / ${gif.preset.colors} 色`;
     notify(jobId, stage);
     const code = await ffmpeg.exec(outputArgs, gif.limits.timeout);
@@ -103,11 +142,11 @@ export async function convertGif({ jobId, url, testBytes, gifMode = 'slim' }) {
     if (output.length >= gif.limits.output || output[output.length - 1] !== 0x3b) throw new Error('GIF 超过 256 MiB 或输出不完整，请下载原始 MP4');
     const resultInfo = await probe(ffmpeg, 'output.gif', 'output.json');
     const duration = Number(resultInfo.streams?.[0]?.duration || resultInfo.format?.duration);
-    const outputFps = gifMode === 'slim' ? gif.preset.fps : info.fps;
+    const outputFps = plan?.fps ?? (gifMode === 'slim' ? gif.preset.fps : info.fps);
     const frames = Number(resultInfo.streams?.[0]?.nb_frames) || 0;
     if (!Number.isFinite(duration) || (window
       ? Math.abs(duration - window.duration) > .011 || frames !== window.endFrame - window.startFrame
-      : Math.abs(duration - info.duration) > Math.max(0.2, 2 / outputFps))) throw new Error('GIF 时长校验未通过，请下载原始 MP4');
+      : Math.abs(duration - (plan?.duration ?? info.duration)) > Math.max(0.2, 2 / outputFps))) throw new Error('GIF 时长校验未通过，请下载原始 MP4');
     const blobUrl = URL.createObjectURL(new Blob([output], { type: 'image/gif' }));
     release(jobId);
     const expires = setTimeout(() => release(jobId), 30 * 60 * 1000);
@@ -296,7 +335,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       clearTimeout(entry.timer); entry.timer = setTimeout(expire, 5 * 60 * 1000); entry.timer?.unref?.();
     };
     respond({ ok: true, pending: true });
-    void convertGif({ jobId: message.jobId, url: message.url, gifMode: message.gifMode }).then(finish, error => finish({ ok: false, error: error.message }));
+    void convertGif({ jobId: message.jobId, url: message.url, gifMode: message.gifMode, settings: message.settings }).then(finish, error => finish({ ok: false, error: error.message }));
     return false;
   }
   if (message.type === 'getConversionResult') {
