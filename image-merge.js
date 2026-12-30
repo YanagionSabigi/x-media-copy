@@ -18,14 +18,15 @@
   }
   // How much detail an edge carries. Flat margins or solid fills match anything,
   // so they must not be able to outvote seams that run through the artwork.
-  function edgeDetail(edge) {
+  function edgeDetail(edge, channel) {
     const count = edge.length / 4;
     if (!count) return 0;
     const values = new Float64Array(count);
     let mean = 0;
     for (let i = 0, pixel = 0; i < edge.length; i += 4, pixel++) {
       const alpha = edge[i + 3] / 255;
-      values[pixel] = 255 + ((edge[i] + edge[i + 1] + edge[i + 2]) / 3 - 255) * alpha;
+      const value = channel === undefined ? (edge[i] + edge[i + 1] + edge[i + 2]) / 3 : edge[i + channel];
+      values[pixel] = 255 + (value - 255) * alpha;
       mean += values[pixel];
     }
     mean /= count;
@@ -110,6 +111,75 @@
       return { left: edge(0, 0, 1, bitmap.height, 1, 64), right: edge(bitmap.width - 1, 0, 1, bitmap.height, 1, 64),
         top: edge(0, 0, bitmap.width, 1, 64, 1), bottom: edge(0, bitmap.height - 1, bitmap.width, 1, 64, 1) };
     } finally { canvas.width = canvas.height = 1; }
+  }
+  // In a profile batch unrelated works can be the same size. Require actual
+  // detail and a close match at every join instead of always picking a layout.
+  function detectSlices(tiles) {
+    const n = tiles.length, matches = new Map();
+    function seam(i, j, side, opposite) {
+      const key = i + ':' + j + ':' + side;
+      if (matches.has(key)) return matches.get(key);
+      const a = tiles[i].edges[side], b = tiles[j].edges[opposite];
+      // A hue gradient can have a constant mean intensity along the whole cut.
+      const detail = Math.max(...[0,1,2].map(c => Math.min(edgeDetail(a,c), edgeDetail(b,c))));
+      const diff = edgeDifference(a, b);
+      const score = detail >= .45 && diff < .055 * detail ? 1 - diff : 0;
+      matches.set(key, score);
+      return score;
+    }
+    // Find disjoint contiguous groups while retaining unrelated originals.
+    const best = Array(n + 1).fill(0), groups = [];
+    for (let start = n - 1; start >= 0; start--) {
+      best[start] = best[start + 1];
+      groups[start] = { count:1 };
+      for (let count = 2; count <= n - start; count++) {
+        for (let columns = 1; columns <= count; columns++) {
+          if (count % columns) continue;
+          let score = 0, valid = true;
+          for (let offset = 0; offset < count && valid; offset++) {
+            const i = start + offset;
+            if (offset % columns) {
+              const weight = tiles[i-1].height === tiles[i].height && seam(i-1, i, 'right', 'left');
+              if (!weight) valid = false;
+              score += weight;
+            }
+            if (offset >= columns) {
+              const weight = tiles[i-columns].width === tiles[i].width && seam(i-columns, i, 'bottom', 'top');
+              if (!weight) valid = false;
+              score += weight;
+            }
+          }
+          if (!valid) continue;
+          const width = tiles.slice(start, start + columns).reduce((sum, tile) => sum + tile.width, 0);
+          let height = 0;
+          for (let i = start; i < start + count; i += columns) height += tiles[i].height;
+          if (!validSize(width, height)) continue;
+          score += best[start + count];
+          if (score > best[start]) { best[start] = score; groups[start] = {count, columns}; }
+        }
+      }
+    }
+    const result = [];
+    for (let start = 0; start < n; start += groups[start].count) result.push({ start, ...groups[start] });
+    return result;
+  }
+  async function mergeDetected(images, check = () => {}) {
+    const tiles = [], originals = [], result = [];
+    for (const image of images) {
+      check();
+      const blob = await (await fetch(image.dataUrl)).blob();
+      originals.push(blob);
+      const bitmap = await createImageBitmap(blob);
+      try { tiles.push({ width:bitmap.width, height:bitmap.height, edges:edges(bitmap) }); }
+      finally { bitmap.close(); }
+    }
+    for (const {start, count, columns} of detectSlices(tiles)) {
+      check();
+      if (count === 1) { result.push(images[start]); continue; }
+      const {blob, width, height} = await mergePng(originals.slice(start, start + count), check, columns);
+      result.push({ url:images[start].url, merged:true, dataUrl:await dataUrl(blob), size:blob.size, width, height });
+    }
+    return result;
   }
   function dataUrl(blob) {
     return new Promise((resolve, reject) => {
@@ -206,7 +276,7 @@
     check();
     return [{ dataUrl: encoded, width, height }];
   }
-  const api = { chooseLayout, mergeImages, mergePng, optimizePng };
+  const api = { chooseLayout, detectSlices, mergeDetected, mergeImages, mergePng, optimizePng };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.XCopyImageMerge = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

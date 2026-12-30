@@ -678,6 +678,27 @@ if (typeof importScripts === 'function') importScripts('media.js');
         throw error;
       }
     }
+    function validateImageData(dataUrl) {
+      const prefix = typeof dataUrl === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/.exec(dataUrl)?.[0];
+      const length = prefix && dataUrl.length - prefix.length;
+      if (!length || length > Math.ceil(ORIGINAL_LIMIT / 3) * 4 || length % 4 ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(dataUrl.slice(prefix.length))) throw new Error('原图副本数据无效或超过 16 MiB');
+      const bytes = length / 4 * 3 - (dataUrl.endsWith('==') ? 2 : Number(dataUrl.endsWith('=')));
+      if (bytes > ORIGINAL_LIMIT) throw new Error('原图副本超过处理上限');
+    }
+    async function saveProfileOriginal({postId, index, url, dataUrl}) {
+      if (!/^\d{1,30}$/.test(postId) || !Number.isInteger(index) || index < 0 || index >= media.MAX_MEDIA ||
+          !url || media.originalImageUrl(url) !== url) throw new Error('原图下载信息无效');
+      validateImageData(dataUrl);
+      const format = new URL(url).searchParams.get('format');
+      if (!dataUrl.startsWith('data:image/' + (format === 'jpg' ? 'jpeg' : format) + ';base64,')) throw new Error('原图格式不符');
+      const filename = 'X/' + postId + '_' + (index + 1) + '.' + format;
+      const id = await api.downloads.download({ url:dataUrl, filename, conflictAction:'uniquify', saveAs:false });
+      const result = await waitForDownload(id, '原图');
+      const fileUrl = localFileUrl(result.filename);
+      if (!fileUrl || result.exists === false) throw new Error('原图文件未保存');
+      return {id,fileUrl};
+    }
     async function handleClipboardUpload(message, sender) {
       const { phase, batchId, index, dataUrl } = message;
       if (phase === 'begin') {
@@ -698,12 +719,8 @@ if (typeof importScripts === 'function') importScripts('media.js');
       const { batch, options } = upload;
       if (phase === 'append') {
         if (index !== batch.files.length || index >= options.urls.length) throw new Error('原图副本顺序无效');
-        const prefix = typeof dataUrl === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/.exec(dataUrl)?.[0];
-        const length = prefix && dataUrl.length - prefix.length;
-        if (!length || length > Math.ceil(ORIGINAL_LIMIT / 3) * 4 || length % 4 ||
-            !/^[A-Za-z0-9+/]+={0,2}$/.test(dataUrl.slice(prefix.length))) throw new Error('原图副本数据无效或超过 16 MiB');
-        const bytes = length / 4 * 3 - (dataUrl.endsWith('==') ? 2 : Number(dataUrl.endsWith('=')));
-        if (bytes > ORIGINAL_LIMIT) throw new Error('原图副本超过处理上限');
+        if (message.merged === true) validateMergedData(message);
+        else validateImageData(dataUrl);
         await saveClipboardOriginal(batch, options, index, dataUrl);
         await saveClipboardBatches();
         return true;
@@ -765,6 +782,7 @@ if (typeof importScripts === 'function') importScripts('media.js');
         await cleanMergedFiles(3);
         return true;
       });
+      if (message.type === 'saveProfileOriginal' && kind === 'page') return saveProfileOriginal(message);
       if (message.type === 'stageClipboardImages' && kind === 'page') {
         return withClipboardBatchLock(() => message.phase ? handleClipboardUpload(message, sender) : stageClipboardImages(message, sender));
       }

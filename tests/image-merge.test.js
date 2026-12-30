@@ -16,6 +16,31 @@ const edge = n => new Uint8ClampedArray([n, n, n, 255]);
 const tile = (width, height, left, right, top, bottom) => ({ width, height,
   edges: { left: edge(left), right: edge(right), top: edge(top), bottom: edge(bottom) } });
 
+test('profile auto-merge keeps flat margins, singles and mismatched heights separate', () => {
+  const {detectSlices} = api();
+  function stripe(seed) {
+    return Uint8ClampedArray.from(Array.from({length:64},(_,i)=>{
+      const c = (seed * 51 + i * 13) % 256;
+      return [c,c,c,255];
+    }).flat());
+  }
+  const images = Array.from({length:7},()=>tile(160,180,255,255,255,255));
+  assert.equal(detectSlices(images).length,7);
+  images[1].edges.right = images[2].edges.left = stripe(1);
+  images[2].edges.right = images[3].edges.left = stripe(2);
+  images[4].edges.bottom = images[5].edges.top = stripe(3);
+  images[5].edges.right = images[6].edges.left = stripe(4);
+  images[6].height++;
+  assert.deepEqual(Array.from(detectSlices(images), g=>[g.start,g.count,g.columns]),[
+    [0,1,undefined],[1,3,3],[4,2,1],[6,1,undefined]
+  ]);
+  const grid = images.slice(0,4);
+  grid[0].edges.right = grid[1].edges.left = stripe(4);
+  grid[0].edges.bottom = grid[2].edges.top = stripe(5);
+  grid[1].edges.bottom = grid[3].edges.top = stripe(6);
+  assert.equal(detectSlices(grid)[0].columns,2);
+});
+
 test('fixed grids keep post order and use transparent space for unequal tiles', () => {
   const merger = api();
   const tiles = [[12, 5], [8, 7], [10, 3], [6, 9]].map(([width, height]) => ({width, height}));

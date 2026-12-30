@@ -201,6 +201,28 @@ test('small inline HTML never contacts the staging worker', async () => {
   assert.match(await written[0].formats['text/html'].text(), /data:image\/jpeg;base64,AAAA/);
 });
 
+test('large images-only profile batches preserve saved originals, staged PNG and GIF order without duplicate downloads',async()=>{
+  let written;
+  const sent=[];
+  class ClipboardItem {constructor(data){this.formats=data;}}
+  const chrome={runtime:{sendMessage:async message=>{
+    sent.push(message);
+    return {ok:true,data:{batchId:'mixed',fileUrls:['file:///C:/Downloads/X/clipboard/staged.png']}};
+  }}};
+  const sandbox=vm.createContext({Blob,ClipboardItem,chrome,XCopyCore:require('../core.js'),navigator:{clipboard:{write:async items=>written=items}}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../clipboard.js'),'utf8'),sandbox);
+  const dataUrl='data:image/png;base64,'+'A'.repeat(2*1024*1024);
+  const images=[{savedFileUrl:'file:///C:/Downloads/X/orig.png',dataUrl},{fileUrl:'file:///C:/Downloads/X/2.gif'},
+    {url:'https://pbs.twimg.com/media/P?format=png&name=orig',dataUrl,merged:true}];
+  await sandbox.XCopyClipboard.writeProfile({imagesOnly:true,name:'Author',profileUrl:'https://x.com/abc',images});
+  assert.deepEqual(Object.keys(written[0].formats),['text/html']);
+  const html=await written[0].formats['text/html'].text();
+  assert.match(html,/orig\.png.*2\.gif.*staged\.png/);
+  assert.doesNotMatch(html,/Author|<a |base64/);
+  assert.equal(sent[0].urls.length,1);
+  assert.equal(sent[1].merged,true);
+});
+
 test('oversized profile batches also use local files and confirm the staged batch', async () => {
   let written;
   class ClipboardItem { constructor(formats) { this.formats = formats; } }

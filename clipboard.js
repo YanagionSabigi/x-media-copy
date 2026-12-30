@@ -21,7 +21,9 @@
     if (typeof batchId !== 'string') throw new Error('原图副本返回无效');
     try {
       // Keep each message below Chrome's limit even for 80 MiB profile batches.
-      for (const [index, { dataUrl }] of images.entries()) await sendStage('append', { batchId, index, dataUrl });
+      for (const [index, { dataUrl, merged }] of images.entries()) {
+        await sendStage('append', { batchId, index, dataUrl, ...(merged && { merged:true }) });
+      }
       const data = await sendStage('finish', { batchId });
       if (data?.batchId !== batchId || !Array.isArray(data.fileUrls) || data.fileUrls.length !== urls.length) {
         throw new Error('原图副本返回无效');
@@ -57,8 +59,12 @@
     try {
       const single = data.imagesOnly && data.images?.length === 1 && data.images[0].dataUrl ? data.images[0] : null;
       if (!data.mergedImage && !data.mergedImageFileUrl && inlineImagesTooLarge(data, buildPayload)) {
-        staged = await stageImages(data.images, data.onStage);
-        data = { ...data, images: staged.fileUrls.map(fileUrl => ({ fileUrl })) };
+        // Converted GIFs are already local. Only stage inline images and keep
+        // the two kinds interleaved in their original selection order.
+        const inline = data.images.filter(image => !image.fileUrl && !image.savedFileUrl);
+        if (inline.length) staged = await stageImages(inline, data.onStage);
+        let next = 0;
+        data = { ...data, images: data.images.map(image => ({ fileUrl:image.fileUrl || image.savedFileUrl || staged.fileUrls[next++] })) };
       }
       const payload = buildPayload(data);
       const formats = {

@@ -153,6 +153,27 @@
 .x-copy-menu .x-copy-estimate { padding: 7px 8px; font-size: 12px; color: var(--menu-muted); }
 .x-copy-menu .x-copy-run { justify-content: center; background: var(--menu-hover); color: var(--menu-blue); }
 .x-copy-menu .x-copy-run:enabled:hover { background: var(--menu-blue); color: var(--menu-bg); }
+.x-copy-menu .x-copy-switch {
+  flex: none;
+  width: 32px;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--menu-muted);
+}
+.x-copy-menu .x-copy-switch::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: var(--menu-bg);
+  border-radius: 50%;
+}
+.x-copy-menu [aria-checked="true"] .x-copy-switch { background: var(--menu-blue); }
+.x-copy-menu [aria-checked="true"] .x-copy-switch::before { transform: translateX(16px); }
+.x-copy-profile-menu .x-copy-caption { margin-top: 0; border-top: none; }
+.x-copy-profile-menu .x-copy-choice { padding: 7px 10px; }
+.x-copy-profile-menu .x-copy-run { justify-content: flex-start; }
+.x-copy-profile-menu [role="menuitemcheckbox"]:has(+ [role="menuitem"]) { margin-bottom: 5px; }
 .x-copy-toast {
   position: fixed;
   z-index: 2147483647;
@@ -203,6 +224,11 @@
 .x-copy-toolbar .x-copy-copy-selected:hover:not(:disabled) { background: #1a8cd8; }
 .x-copy-toolbar .x-copy-select-toggle { background: transparent; border: 1px solid rgba(255,255,255,.4); }
 .x-copy-toolbar-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 460px) {
+  .x-copy-toolbar { max-width: calc(100vw - 12px); gap: 4px; padding: 6px 8px; }
+  .x-copy-toolbar button { padding: 7px 9px; white-space: nowrap; }
+  .x-copy-toolbar-count { white-space: normal; font-size: 12px; }
+}
 html.x-copy-selecting a[href*="/status/"] { cursor: crosshair; }
 .x-copy-layer {
   position: fixed;

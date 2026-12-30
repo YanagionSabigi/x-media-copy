@@ -95,7 +95,7 @@
     const range = high < .1 ? '<0.1' : low.toFixed(1) + '–' + high.toFixed(1);
     return '粗估' + (sources.length > 1 ? '合计' : '') + ' ' + range + ' MiB';
   }
-  function show(anchor, { kind, count, motion = [], players = [], select }, keyboard) {
+  function show(anchor, { kind, count, motion = [], players = [], select, gifs = 0, canMerge = false }, keyboard) {
     dismiss?.();
     const menu = element('div', 'x-copy-menu');
     menu.dataset.xCopyUi = 'true';
@@ -194,7 +194,43 @@
       }));
       go.classList.add('x-copy-run');
     }
-    if (kind === 'gif') {
+    function profileChoices() {
+      menu.classList.add('x-copy-profile-menu');
+      const caption = element('div', 'x-copy-caption', '媒体多选');
+      caption.append(element('span', '', count + ' 张原图 · ' + gifs + ' 个 GIF'));
+      menu.append(caption);
+      function option(name, hint, checked) {
+        const control = element('button', 'x-copy-choice');
+        control.type = 'button';
+        control.tabIndex = -1;
+        control.setAttribute('role', 'menuitemcheckbox');
+        const label = element('span', 'x-copy-label', name);
+        label.append(element('small', 'x-copy-hint', hint));
+        const box = element('span', 'x-copy-switch');
+        box.setAttribute('aria-hidden', 'true');
+        control.append(label, box);
+        control.setAttribute('aria-checked', String(checked));
+        control.addEventListener('click', event => {
+          event.stopPropagation();
+          checked = !checked;
+          control.setAttribute('aria-checked', String(checked));
+        });
+        items.push(control);
+        menu.append(control);
+        return () => checked;
+      }
+      const auto = canMerge && option('自动合并拆分图', '仅拼接同一帖内接缝吻合的原图', false);
+      const include = gifs && count && option('包含 GIF', '按源尺寸下载并加入复制内容', true);
+      const options = () => ({ auto: !!auto && auto(), includeGif: !!gifs && (!include || include()) });
+      item(menu, '复制作者和图片', options, '包含作者简介和主页链接');
+      item(menu, '仅复制图片', () => ({ ...options(), imagesOnly: true }), '不附带文字和链接').classList.add('x-copy-run');
+      if (count) item(menu, '下载并复制图片', () => ({ ...options(), download: true, imagesOnly: true }),
+        canMerge ? '原图分别保存，剪贴板按上方设置合图' : '保存原图并复制，不附带文字');
+      if (gifs) item(menu, '下载并复制 GIF', () => ({ imagesOnly: true, includeGif: true, gifOnly: true }), '仅复制所选动图，不附带静图');
+    }
+    if (kind === 'profile') {
+      profileChoices();
+    } else if (kind === 'gif') {
       item(menu, '无损 GIF', 'source', '原尺寸、原帧时序，最多 256 色', 'Alt');
       item(menu, '循环节 GIF', 'compact', '去片头黑幕，精简重复循环', 'Shift');
       settingsPanel(false);

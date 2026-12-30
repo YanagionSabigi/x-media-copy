@@ -2,11 +2,13 @@
 const {spawn}=require('node:child_process');
 const fs=require('node:fs/promises'),http=require('node:http'),path=require('node:path'),os=require('node:os');
 const root=path.resolve(__dirname,'..'),nativeMode=process.argv.includes('--native');
-const allowed=new Set(['/tests/browser-fixture.html','/core.js','/extractor.js','/clipboard.js','/media.js','/action-menu.js','/content.js','/content.css','/merge-worker.js','/image-merge.js']);
+const directoryArg=process.argv.indexOf('--extension-dir');
+const extensionDir=directoryArg<0?root:path.resolve(process.argv[directoryArg+1]);
+const allowed=new Set(['/tests/browser-fixture.html','/core.js','/extractor.js','/clipboard.js','/media.js','/action-menu.js','/content.js','/content.css','/merge-worker.js','/image-merge.js','/profile.js']);
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');if(!allowed.has(url.pathname)){res.writeHead(404);res.end();return;}
   res.setHeader('Content-Type',url.pathname.endsWith('.html')?'text/html; charset=utf-8':url.pathname.endsWith('.css')?'text/css':'application/javascript; charset=utf-8');
-  res.end(await fs.readFile(path.join(root,url.pathname)));
+  res.end(await fs.readFile(path.join(url.pathname.startsWith('/tests/')?root:extensionDir,url.pathname)));
 });
 let browser,socket;const startedAt=new Date().toISOString();
 (async()=>{
@@ -80,6 +82,95 @@ let browser,socket;const startedAt=new Date().toISOString();
       const pixels = await evaluate('checkManualLayouts()');
       if (pixels !== true) throw new Error('Worker layout check failed: '+pixels);
       console.log('PNG worker pixels and transparent padding verified');
+      const point=await evaluate(`(async()=>{
+        history.pushState({},'', '/artist/media');
+        document.body.innerHTML='<main><h3>Artist · @artist</h3><p>媒体</p><div id="tiles" style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px"></div></main>';
+        for(const name of ['image-merge','profile']){
+          await new Promise(resolve=>{const s=document.createElement('script');s.onload=resolve;s.src='/'+name+'.js';document.body.append(s);});
+        }
+        const canvas=document.createElement('canvas');canvas.width=120;canvas.height=120;
+        const ctx=canvas.getContext('2d');
+        window.sampleImages={};
+        window.savedPhotos=[];
+        XCopyMediaIndex.clear();
+        const tiles=document.getElementById('tiles');
+        for(let i=0;i<20;i++){
+          const a=document.createElement('a'), img=new Image();
+          const postId=String(i<2?100:100+i);
+          const gif=i===2;
+          a.href='/artist/status/'+postId+(gif?'/video/1':'/photo/'+(i===1?2:1));
+          img.src=gif?'https://pbs.twimg.com/tweet_video_thumb/G.jpg':'https://pbs.twimg.com/media/Test'+i+'?format=jpg&name=small';
+          img.style.display='none';
+          if(i<2) {
+            for(let y=0;y<120;y++){ctx.fillStyle='rgb('+2*y+',100,'+(255-2*y)+')';ctx.fillRect(0,y,120,1);}
+            ctx.fillStyle=i?'blue':'gold';ctx.fillRect(20,20,60,60);
+          } else {ctx.fillStyle='hsl('+i*19+' 45% 40%)';ctx.fillRect(0,0,120,120);}
+          a.style.cssText='height:90px;background:url('+canvas.toDataURL()+');color:white';
+          a.textContent=gif?'GIF':String(i+1);
+          a.append(img);tiles.append(a);
+          if (!gif) {
+            const url='https://pbs.twimg.com/media/Test'+i+'?format=png&name=orig';
+            sampleImages[url]={url,dataUrl:canvas.toDataURL(),size:200,width:120,height:120};
+            XCopyMediaIndex.set(postId,[...(XCopyMediaIndex.get(postId)||[]),{type:'photo',url,width:120,height:120}]);
+          }
+        }
+        chrome.runtime.sendMessage=async request=>{
+          let data=[];
+          if(request.type==='prepareImages')data=request.urls.map(url=>sampleImages[url]);
+          if(request.type==='saveProfileOriginal'){
+            if(sampleImages[request.url]?.dataUrl!==request.dataUrl)throw Error('Original bytes changed');
+            savedPhotos.push(request.url);
+            data={fileUrl:'file:///C:/Downloads/X/'+request.postId+'_'+(request.index+1)+'.png'};
+          }
+          if(request.type==='downloadMedia'||request.type==='getJobs')data=[{id:'motion',status:'complete'}];
+          if(request.type==='getGifClipboardFiles')data=[{id:'motion',fileUrl:'file:///C:/Downloads/X/102.gif'}];
+          return {ok:true,data};
+        };
+        document.querySelector('.x-copy-select-toggle').click();
+        [...tiles.children].forEach((a,i)=>{if(i!==1)a.click()});
+        const rect=document.querySelector('.x-copy-copy-selected').getBoundingClientRect();
+        return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+      })()`);
+      const mouse=type=>cdp('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+      await mouse('mousePressed');
+      await waitUntil(()=>evaluate('!!document.querySelector(".x-copy-menu")'),2500);
+      await mouse('mouseReleased');
+      const layout=await evaluate(`(()=>{
+        const menu=document.querySelector('.x-copy-menu');
+        menu.querySelector('[role=menuitemcheckbox]').click();
+        return {count:document.querySelector('.x-copy-toolbar-count').textContent,
+          fits:menu.scrollWidth<=menu.clientWidth&&[...menu.querySelectorAll('button')].every(b=>b.scrollWidth<=b.clientWidth),
+          writes:testWrites.length, errors:testErrors};
+      })()`);
+      console.log('Profile menu',layout);
+      if(!layout?.fits || layout.writes!==before || !layout.count.includes('20 张图') || layout.errors.length)throw Error('Profile menu failed');
+      const shot=await cdp('Page.captureScreenshot',{format:'png'});
+      await fs.writeFile(path.join(directory,'profile-menu.png'),Buffer.from(shot.data,'base64'));
+      await evaluate('document.querySelector(".x-copy-run").click()');
+      await waitUntil(()=>evaluate('testWrites.length>'+before+'||!!document.querySelector(".x-copy-toast-error")'),3000);
+      const result=await evaluate(`(async()=>{
+        const record=testWrites.at(-1);
+        const images=[...new DOMParser().parseFromString(record['text/html'],'text/html').images];
+        if (!images.length)return {error:document.querySelector('.x-copy-toast')?.textContent};
+        const bitmap=await createImageBitmap(await (await fetch(images[0].src)).blob());
+        return {types:Object.keys(record),images:images.length,first:bitmap.width,second:images[1].src.slice(0,60),original:images[2].src===sampleImages['https://pbs.twimg.com/media/Test3?format=png&name=orig'].dataUrl};
+      })()`);
+      console.log('Profile clipboard',result);
+      if(result?.types?.join()!=='text/html'||result.images!==19||result.first!==240||!result.second.endsWith('102.gif')||!result.original)throw Error('Profile clipboard failed');
+      await evaluate(`(()=>{
+        document.querySelector('.x-copy-copy-selected').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+        [...document.querySelectorAll('.x-copy-menu button')].find(b=>b.textContent.includes('下载并复制图片')).click();
+      })()`);
+      await waitUntil(()=>evaluate('testWrites.length>'+ (before+1) +'||!!document.querySelector(".x-copy-toast-error")'),3000);
+      const saved=await evaluate(`(()=>{
+        const record=testWrites.at(-1);
+        const images=[...new DOMParser().parseFromString(record['text/html'],'text/html').images];
+        return {saved:savedPhotos.length, items:images.length, gif:images[2].src.endsWith('102.gif'),
+          unchanged:images.filter((_,i)=>i!==2).every((img,i)=>sampleImages[savedPhotos[i]]?.dataUrl===img.src),
+          writes:testWrites.length,types:Object.keys(record)};
+      })()`);
+      console.log('Profile downloads and copy',saved);
+      if(!saved?.unchanged||saved.saved!==19||saved.items!==20||!saved.gif||saved.writes!==before+2||saved.types.join()!=='text/html')throw Error('Download and copy failed');
     }
   }
   await cdp('Browser.close');

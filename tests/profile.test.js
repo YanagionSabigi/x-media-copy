@@ -21,6 +21,8 @@ const header = (bio = "我画当下喜欢的任何东西。不用AI。", marker 
 function profileFixture(options = {}) {
   const dom = new JSDOM(options.html, { url: options.url || "https://x.com/rabiadraw/media", runScripts: "outside-only" });
   const writes = [], calls = [];
+  dom.window.document.hasFocus = () => true;
+  Object.defineProperty(dom.window.document, 'hidden', { value:false });
   const index = new Map();
   for (const record of options.records || []) index.set(String(record.postId), record.media);
   const showOriginal = dom.window.document.querySelector("#show-original");
@@ -42,7 +44,9 @@ function profileFixture(options = {}) {
     XCopyExtractor: extractor,
     XCopyMedia: mediaApi,
     XCopyMediaIndex: index,
+    XCopyImageMerge: options.merge,
     XCopyClipboard: {
+      inspectImages: options.inspectImages || (async images=>images),
       writeProfile: async data => { await options.beforeWrite?.(data); writes.push(core.buildProfilePayload(data)); },
       writeText: async data => { writes.push(core.buildClipboardPayload(data)); }
     },
@@ -58,6 +62,7 @@ function profileFixture(options = {}) {
       }
     }
   });
+  dom.window.eval(fs.readFileSync(path.join(__dirname, "../action-menu.js"), "utf8"));
   dom.window.eval(fs.readFileSync(path.join(__dirname, "../profile.js"), "utf8"));
   const document = dom.window.document;
   return {
@@ -77,6 +82,131 @@ const until = async (condition, timeout = 8000) => {
   while (Date.now() - start < timeout) { if (condition()) return true; await tick(50); }
   return false;
 };
+
+const originalBatch = request => request.type === 'prepareImages' ? request.urls.map(url =>
+  ({url, size:15, dataUrl:'data:image/' + (url.includes('format=png') ? 'png' : 'jpeg') + ';base64,AAAA'})) : [];
+function openChoices(setup) {
+  setup.copyButton().dispatchEvent(new setup.dom.window.KeyboardEvent('keydown', {key:'ArrowDown', bubbles:true}));
+  return setup.document.querySelector('.x-copy-menu');
+}
+function choice(menu, name) {
+  return [...menu.querySelectorAll('button')].find(button => button.textContent.includes(name));
+}
+const animated = '<a href="/rabiadraw/status/12/video/1"><img src="https://pbs.twimg.com/tweet_video_thumb/ABC.jpg?name=small"></a>';
+
+test('late PNG metadata replaces a grid JPG of the same count and rejects thumbnail dimensions', async () => {
+  const setup = profileFixture({html:header('',false)+tile(11,'A'),message:originalBatch,
+    inspectImages:async images=>images.map(image=>({...image,width:320,height:180}))});
+  try {
+    setup.toggle().click();setup.tiles()[0].click();
+    setup.index.set('11',[{type:'photo',url:'https://pbs.twimg.com/media/A.png',width:1920,height:1080}]);
+    setup.copyButton().click();
+    await until(()=>setup.writes.length || setup.document.querySelector('.x-copy-toast-error'),1500);
+    assert.equal(setup.imageCalls()[0].urls[0], 'https://pbs.twimg.com/media/A?format=png&name=orig');
+    assert.equal(setup.writes.length,0);
+    assert.match(setup.document.querySelector('.x-copy-toast-error').textContent,/320.*180.*1920.*1080/);
+  } finally {setup.dom.window.close();}
+});
+
+test('profile images-only menu skips the bio and only searches for joins inside a post', async () => {
+  const groups=[];
+  const setup = profileFixture({html:tile(11,'A')+tile(11,'B',2)+tile(13,'C'),message:originalBatch,
+    merge:{mergeDetected:async images=>{groups.push(images.length);return [images[0]];}}});
+  try {
+    setup.toggle().click();setup.tiles()[0].click();setup.tiles()[2].click();
+    const menu=openChoices(setup);
+    assert.ok(menu);
+    menu.querySelector('[role=menuitemcheckbox]').click();
+    choice(menu,'仅复制图片').click();
+    await until(()=>setup.writes.length,1000);
+    assert.deepEqual(groups,[2]);
+    assert.equal(setup.writes[0].plain,'');
+    assert.doesNotMatch(setup.writes[0].html,/<a |rabiadraw/);
+    assert.equal(setup.writes[0].html.match(/<img/g).length,2);
+  } finally {setup.dom.window.close();}
+});
+
+test('profile GIF thumbnail becomes a source GIF between originals without copying the poster', async () => {
+  const setup=profileFixture({html:tile(11,'A')+animated+tile(13,'B'),message:request=>{
+    if(request.type==='downloadMedia')return [{id:'job',status:'queued'}];
+    if(request.type==='getJobs')return [{id:'job',status:'complete'}];
+    if(request.type==='getGifClipboardFiles')return [{id:'job',fileUrl:'file:///C:/Downloads/X/12_1.gif'}];
+    return originalBatch(request);
+  }});
+  try {
+    setup.toggle().click();setup.tiles().forEach(tile=>tile.click());
+    assert.match(setup.count(),/3 .*3 帖/);
+    choice(openChoices(setup),'仅复制图片').click();
+    await until(()=>setup.writes.length,1500);
+    const job=setup.calls.find(c=>c.type==='downloadMedia');
+    assert.equal(job.gifMode,'source');
+    assert.equal(job.media[0].url,'https://video.twimg.com/tweet_video/ABC.mp4');
+    assert.equal(setup.imageCalls()[0].urls.length,2);
+    assert.match(setup.writes[0].html,/data:image.*12_1\.gif.*data:image/);
+  } finally {setup.dom.window.close();}
+});
+
+test('download and copy preserves 19 full-resolution photos and an interleaved GIF in one clipboard write', async () => {
+  const keys = Array.from({length:19},(_,i)=>String(i+100));
+  const setup=profileFixture({html:keys.map((key,i)=>tile(key,'IMG'+key)+(i===6?animated:'')).join(''),
+    message:request=>{
+      if(request.type==='downloadMedia')return [{id:'g',status:'queued'}];
+      if(request.type==='getJobs')return [{id:'g',status:'complete'}];
+      if(request.type==='getGifClipboardFiles')return [{id:'g',fileUrl:'file:///C:/Downloads/X/12_1.gif'}];
+      if(request.type==='saveProfileOriginal')return {fileUrl:'file:///C:/Downloads/X/'+request.postId+'_1.jpg'};
+      if(request.type==='prepareImages')return request.urls.map(url=>({url,size:10,dataUrl:'data:image/jpeg;base64,'+url.match(/media\/(\w+)/)[1]}));
+    }});
+  try {
+    setup.toggle().click();setup.tiles().forEach(node=>node.click());
+    assert.match(setup.count(),/20 张图.*1 GIF/);
+    choice(openChoices(setup),'下载并复制图片').click();
+    await until(()=>setup.writes.length,1500);
+    assert.equal(setup.calls.filter(call=>call.type==='saveProfileOriginal').length,19);
+    assert.equal(setup.writes.length,1);
+    assert.equal(setup.writes[0].plain,'');
+    assert.match(setup.writes[0].html,/IMG106.*12_1\.gif.*IMG107/);
+    assert.equal(setup.writes[0].html.match(/<img/g).length,20);
+    choice(openChoices(setup),'下载并复制 GIF').click();
+    await until(()=>setup.writes.length===2,1000);
+    assert.equal(setup.calls.filter(call=>call.type==='downloadMedia').length,1);
+    assert.equal(setup.writes[1].html.match(/<img/g).length,1);
+    assert.match(setup.writes[1].html,/12_1\.gif/);
+  } finally {setup.dom.window.close();}
+});
+
+test('a focus change during download permits one-click copy without a second download',async()=>{
+  const setup=profileFixture({html:tile(15,'C'),message:request=>{
+    if(request.type==='saveProfileOriginal')return {fileUrl:'file:///C:/Downloads/X/15_1.jpg'};
+    return originalBatch(request);
+  }});
+  try {
+    setup.toggle().click();setup.tiles()[0].click();
+    setup.document.hasFocus=()=>false;
+    choice(openChoices(setup),'下载并复制图片').click();
+    await until(()=>setup.copyButton().textContent.includes('准备'),1000);
+    assert.equal(setup.writes.length,0);
+    setup.document.hasFocus=()=>true;
+    setup.copyButton().click();
+    await until(()=>setup.writes.length,1000);
+    assert.equal(setup.writes[0].plain,'');
+    assert.equal(setup.calls.filter(c=>c.type==='saveProfileOriginal').length,1);
+    assert.equal(setup.imageCalls().length,1);
+  } finally {setup.dom.window.close();}
+});
+
+test('profile GIF conversion failure leaves the clipboard untouched', async () => {
+  const setup=profileFixture({html:animated,message:request=>{
+    if(request.type==='downloadMedia')return [{id:'g',status:'queued'}];
+    if(request.type==='getJobs')return [{id:'g',status:'failed',error:'GIF 超限'}];
+  }});
+  try {
+    setup.toggle().click();setup.tiles()[0].click();
+    choice(openChoices(setup),'下载并复制 GIF').click();
+    await until(()=>setup.document.querySelector('.x-copy-toast-error'),1000);
+    assert.equal(setup.writes.length,0);
+    assert.match(setup.document.querySelector('.x-copy-toast-error').textContent,/GIF 超限/);
+  } finally {setup.dom.window.close();}
+});
 
 test("toolbar appears only on the media tab and toggles selection mode", async () => {
   const setup = profileFixture({ html: header() + tile(101, "A") });

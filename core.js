@@ -47,6 +47,7 @@
   }
 
   function canonicalProfileUrl(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return '';
     try {
       const url = new URL(raw, "https://x.com");
       if (!/^(?:(?:www|mobile)\.)?(?:x\.com|twitter\.com)$/.test(url.hostname)) return "";
@@ -125,10 +126,10 @@
 
   // A profile media batch: author block, translated bio, original bio, profile
   // link, then the selected originals in the order they were chosen.
-  function buildProfilePayload({ name, handle, bio, bioTranslation, profileUrl, images = [] }) {
+  function buildProfilePayload({ name, handle, bio, bioTranslation, profileUrl, imagesOnly = false, images = [] }) {
     const head = [cleanText(name), cleanText(handle)].filter(Boolean).join("\n");
-    const sections = [head, cleanText(bioTranslation), cleanText(bio)].filter(Boolean);
-    const url = canonicalProfileUrl(profileUrl);
+    const sections = imagesOnly ? [] : [head, cleanText(bioTranslation), cleanText(bio)].filter(Boolean);
+    const url = imagesOnly ? '' : canonicalProfileUrl(profileUrl);
     const plain = [...sections, url].filter(Boolean).join("\n\n");
     let imageHtml = '';
     for (const item of images) {

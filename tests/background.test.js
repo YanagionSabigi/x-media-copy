@@ -19,6 +19,19 @@ function setup(options = {}) {
 const page = { id: 'extension', tab: { id: 7 }, url: 'https://x.com/home' };
 const popup = { id: 'extension', url: 'chrome-extension://extension/popup.html' };
 
+test('permanent profile download preserves the verified bytes and returns a reusable clipboard path',async()=>{
+  const {service,api,calls}=setup();
+  api.downloads.search=async()=>[{state:'complete',exists:true,filename:'C:/Downloads/X/123_2.png'}];
+  const request={type:'saveProfileOriginal',postId:'123',index:1,url:originalUrl('A'),dataUrl:'data:image/png;base64,iVBORw0KGgo='};
+  await assert.rejects(service.handle({...request,url:request.url.replace('orig','small')},page));
+  await assert.rejects(service.handle({...request,dataUrl:'data:image/jpeg;base64,AAAA'},page));
+  const result=await service.handle(request,page);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,request.dataUrl);
+  assert.equal(calls[0].filename,'X/123_2.png');
+  assert.equal(result.fileUrl,'file:///C:/Downloads/X/123_2.png');
+});
+
 test('two thirteen-MiB originals fit one bounded response without being fetched again', async () => {
   const requests = [];
   const urls = ['ONE', 'TWO'].map(originalUrl);
