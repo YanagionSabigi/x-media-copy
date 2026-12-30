@@ -2,15 +2,17 @@
 
 Chrome 扩展，在 X 推文底部添加复制与 GIF 按钮。把页面译文、原文、原图和出处一起复制到聊天窗口或文档，也可以下载 MP4，或把视频和动图制作成 GIF。
 
-当前正式版 **1.9.0** · [下载插件 ZIP](https://github.com/YanagionSabigi/x-media-copy/releases/download/v1.9.0/x-media-copy-1.9.0.zip) · [发布说明与校验文件](https://github.com/YanagionSabigi/x-media-copy/releases/tag/v1.9.0) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
+当前正式版 **1.10.0** · [下载插件 ZIP](https://github.com/YanagionSabigi/x-media-copy/releases/download/v1.10.0/x-media-copy-1.10.0.zip) · [发布说明与校验文件](https://github.com/YanagionSabigi/x-media-copy/releases/tag/v1.10.0) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
 
-**本地测试版 1.10.0-rc** 支持在个人主页媒体页多选原图和 GIF，长按「复制」即可自动识别拆分图、仅复制图片或下载并复制。测试时加载解压后的 `x-media-copy-1.10.0-rc` 目录，再刷新已打开的 X 标签页。上面的下载链接仍指向正式版。
+**一次把原图和 GIF 发到手机**。在作者主页的媒体页勾选最多 20 项，长按底部「复制」，选择「下载并复制图片」。看到完成提示后，直接粘贴到电脑上的 QQ 聊天窗口即可。需要把同一帖的切片拼回一张图时，先打开「自动合并拆分图」。
+
+在单条推文上，长按「复制」可以只取静态原图，或把动图和静图拼成一张 GIF。长按「GIF」可以选择色数和帧率，查看预估大小。
 
 ## 安装
 
 需要 Chrome 116 或以上版本，以及能正常访问 X 的网络环境。
 
-1. 下载并解压 `x-media-copy-1.9.0.zip`，将文件夹放在准备长期保留的位置。安装只需插件 ZIP，`upstream-sources` 归档供源码分发与构建使用。
+1. 下载并解压 `x-media-copy-1.10.0.zip`，将文件夹放在准备长期保留的位置。安装只需插件 ZIP，`upstream-sources` 归档供源码分发与构建使用。
 2. 在 Chrome 地址栏输入 `chrome://extensions`，打开右上角的「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 4. 打开或刷新 `https://x.com/`、`https://twitter.com/` 页面。
@@ -101,7 +103,7 @@ https://x.com/rabiadraw
 [图片][图片]……
 ```
 
-多选不点赞，不下载普通视频，也不复制帖子正文。静态图只请求 X 的 `name=orig` 版本，核对返回的地址、格式和可用的原始尺寸。单张最多 16 MiB，静态图合计最多 80 MiB。校验失败时不会用缩略图补位。等待「已复制」提示后即可粘贴。若下载期间切走，可在 5 分钟内回到原页点击「复制已准备内容」。
+多选不点赞，不下载普通视频，也不复制帖子正文。静态图只请求 X 的 `name=orig` 版本，核对返回的地址和格式。X 提供原始宽高时，还会逐张比对实际尺寸。单张最多 16 MiB，静态图合计最多 80 MiB。校验失败时不会用缩略图补位。等待「已复制」提示后即可粘贴。若下载期间切走，可在 5 分钟内回到原页点击「复制已准备内容」。
 
 ### 媒体下载内容
 
