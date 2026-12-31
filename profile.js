@@ -201,17 +201,24 @@
     paint();
   }
 
-  // Centre from the real viewport width. A percentage left resolves against
-  // the fixed element's containing block, which can be wider than the window
-  // (X keeps a wider layout box), and the pill drifted to the right.
+  let toolbarObserver;
+  // Use the visible viewport even if X's layout extends past the window.
+  // The toolbar's intrinsic width can change independently of window resize.
   function placeToolbar() {
     if (!toolbar?.isConnected) return;
-    toolbar.style.transform = "none";
-    toolbar.style.left = "0px";
-    const width = toolbar.getBoundingClientRect().width;
-    const origin = toolbar.getBoundingClientRect().left;
-    const view = document.documentElement.clientWidth || globalThis.innerWidth || 0;
-    toolbar.style.left = `${Math.round(origin + Math.max(0, view - width) / 2)}px`;
+    const visual = window.visualViewport;
+    const viewport = document.documentElement.clientWidth || innerWidth;
+    const view = Math.min(viewport, visual?.width || viewport);
+    const raised = Math.max(0, (document.documentElement.clientHeight || innerHeight) -
+      (visual ? visual.offsetTop + visual.height : innerHeight));
+    toolbar.classList.toggle('x-copy-compact', view <= 460);
+    toolbar.style.maxWidth = Math.max(0, view - 16) + 'px';
+    toolbar.style.bottom = 24 + raised + 'px';
+    const {width, height} = toolbar.getBoundingClientRect();
+    toolbar.style.left = (visual?.offsetLeft || 0) + Math.max(0, view - width) / 2 + 'px';
+    document.documentElement.style.setProperty('--x-copy-toast-bottom', 36 + raised + height + 'px');
+    document.documentElement.style.setProperty('--x-copy-toast-right', 20 + Math.max(0, viewport - view - (visual?.offsetLeft || 0)) + 'px');
+    document.documentElement.style.setProperty('--x-copy-toast-width', Math.max(0, view - 40) + 'px');
   }
 
   function ensureToolbar() {
@@ -253,7 +260,12 @@
     });
     toolbar.append(countNode, copyNode, toggleNode);
     document.documentElement.append(toolbar);
-    placeToolbar();
+    if (window.ResizeObserver) {
+      toolbarObserver = new ResizeObserver(placeToolbar);
+      toolbarObserver.observe(toolbar);
+    }
+    window.visualViewport?.addEventListener('resize', placeToolbar);
+    window.visualViewport?.addEventListener('scroll', placeToolbar);
   }
 
   function ensureLayer() {
@@ -332,6 +344,11 @@
     layer?.remove();
     layer = null;
     marked = [];
+    toolbarObserver?.disconnect();
+    toolbarObserver = null;
+    window.visualViewport?.removeEventListener('resize', placeToolbar);
+    window.visualViewport?.removeEventListener('scroll', placeToolbar);
+    for (const key of ['bottom', 'right', 'width']) document.documentElement.style.removeProperty('--x-copy-toast-' + key);
     toolbar?.remove();
     toolbar = countNode = copyNode = toggleNode = null;
     activeHandle = "";

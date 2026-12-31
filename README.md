@@ -2,7 +2,7 @@
 
 Chrome 扩展，在 X 推文底部添加复制与 GIF 按钮。把页面译文、原文、原图和出处一起复制到聊天窗口或文档，也可以下载 MP4，或把视频和动图制作成 GIF。
 
-当前正式版 **1.10.0** · [下载插件 ZIP](https://github.com/YanagionSabigi/x-media-copy/releases/download/v1.10.0/x-media-copy-1.10.0.zip) · [发布说明与校验文件](https://github.com/YanagionSabigi/x-media-copy/releases/tag/v1.10.0) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
+当前正式版 **1.10.1** · [下载插件 ZIP](https://github.com/YanagionSabigi/x-media-copy/releases/download/v1.10.1/x-media-copy-1.10.1.zip) · [发布说明与校验文件](https://github.com/YanagionSabigi/x-media-copy/releases/tag/v1.10.1) · [使用细节](USAGE.md) · [更新记录](CHANGELOG.md)
 
 **一次把原图和 GIF 发到手机**。在作者主页的媒体页勾选最多 20 项，长按底部「复制」，选择「下载并复制图片」。看到完成提示后，直接粘贴到电脑上的 QQ 聊天窗口即可。需要把同一帖的切片拼回一张图时，先打开「自动合并拆分图」。
 
@@ -12,7 +12,7 @@ Chrome 扩展，在 X 推文底部添加复制与 GIF 按钮。把页面译文�
 
 需要 Chrome 116 或以上版本，以及能正常访问 X 的网络环境。
 
-1. 下载并解压 `x-media-copy-1.10.0.zip`，将文件夹放在准备长期保留的位置。安装只需插件 ZIP，`upstream-sources` 归档供源码分发与构建使用。
+1. 下载并解压 `x-media-copy-1.10.1.zip`，将文件夹放在准备长期保留的位置。安装只需插件 ZIP，`upstream-sources` 归档供源码分发与构建使用。
 2. 在 Chrome 地址栏输入 `chrome://extensions`，打开右上角的「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 4. 打开或刷新 `https://x.com/`、`https://twitter.com/` 页面。

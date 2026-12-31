@@ -229,10 +229,16 @@ test("the toolbar is centred from the viewport width instead of a percentage", a
   const setup = profileFixture({ html: header() + tile(101, "A") });
   try {
     const toolbar = setup.toolbar();
-    assert.equal(toolbar.style.transform, "none", "no transform-based centring");
-    assert.match(toolbar.style.left, /^\d+px$/);
-    const expected = (setup.dom.window.document.documentElement.clientWidth || setup.dom.window.innerWidth) / 2;
-    assert.ok(Math.abs(Number.parseInt(toolbar.style.left, 10) - expected) <= 2, "the toolbar is centred in the viewport");
+    const win = setup.dom.window;
+    toolbar.getBoundingClientRect = () => ({width:79.5,height:44});
+    win.dispatchEvent(new win.Event('resize'));
+    assert.equal(parseFloat(toolbar.style.left) + 79.5 / 2, win.innerWidth / 2);
+    const viewport = Object.assign(new win.EventTarget(), {width:360,offsetLeft:50,height:450,offsetTop:100});
+    Object.defineProperty(win,'visualViewport',{value:viewport});
+    win.dispatchEvent(new win.Event('resize'));
+    assert.equal(parseFloat(toolbar.style.left) + 79.5 / 2, 230);
+    win.history.pushState({}, '', '/home');
+    assert.equal(setup.document.documentElement.style.getPropertyValue('--x-copy-toast-bottom'),'');
   } finally { setup.dom.window.close(); }
 });
 

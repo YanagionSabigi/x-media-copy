@@ -171,6 +171,86 @@ let browser,socket;const startedAt=new Date().toISOString();
       })()`);
       console.log('Profile downloads and copy',saved);
       if(!saved?.unchanged||saved.saved!==19||saved.items!==20||!saved.gif||saved.writes!==before+2||saved.types.join()!=='text/html')throw Error('Download and copy failed');
+      const issues=[];
+      for (const width of [1280, 761, 461, 375, 320, 280]) {
+        await cdp('Emulation.setDeviceMetricsOverride',{width,height:600,deviceScaleFactor:1,mobile:false});
+        const checks=await evaluate(`(async()=>{
+          const toolbar=document.querySelector('.x-copy-toolbar');
+          const toggle=toolbar.querySelector('.x-copy-select-toggle');
+          const copy=toolbar.querySelector('.x-copy-copy-selected');
+          const count=toolbar.querySelector('.x-copy-toolbar-count');
+          const toast=document.querySelector('.x-copy-toast');
+          const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+          const issues=[];
+          const measure=state=>{
+            const t=toolbar.getBoundingClientRect(), b=toggle.getBoundingClientRect();
+            const view=document.documentElement.clientWidth;
+            const delta=(t.left+t.right-view)/2;
+            if(Math.abs(delta)>.55)issues.push([state,'toolbar',delta]);
+            if(copy.hidden) {
+              const offset=(b.left+b.right-t.left-t.right)/2;
+              if(Math.abs(offset)>.55 || copy.getClientRects().length || count.getClientRects().length)issues.push([state,'button',offset]);
+            }
+            if(t.left<0||t.right>view||toolbar.scrollWidth>toolbar.clientWidth ||
+                [...toolbar.children].some(n=>!n.hidden&&(n.scrollWidth>n.clientWidth+1||n.getBoundingClientRect().right>t.right)))issues.push([state,'overflow']);
+            if(toast){
+              const r=toast.getBoundingClientRect();
+              if(r.left<0 || r.right>view || r.bottom>t.top&&r.top<t.bottom&&r.right>t.left&&r.left<t.right)issues.push([state,'toast']);
+            }
+          };
+          await frame();
+          if(!copy.hidden)toggle.click();
+          measure('idle');
+          toggle.style.letterSpacing='6px';
+          await frame();measure('late-font');
+          toggle.style.letterSpacing='';
+          toggle.click();
+          count.textContent='已选 20 张图 / 20 帖（19 GIF · 上限 20）';
+          copy.disabled=false;
+          for(const state of ['复制','正在复制…','复制已准备内容']){
+            copy.textContent=state;
+            window.dispatchEvent(new Event('resize'));
+            await frame();measure(state);
+          }
+          return issues;
+        })()`);
+        if (!checks)throw Error('Toolbar fixture did not run');
+        if (checks.length) issues.push({width,checks});
+        if (width===320) {
+          const shot=await cdp('Page.captureScreenshot',{format:'png'});
+          await fs.writeFile(path.join(directory,'profile-narrow.png'),Buffer.from(shot.data,'base64'));
+        }
+      }
+      for(const [width,height] of [[761,428],[320,600],[280,360],[1280,800]]) {
+        await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+        const check=await evaluate(`(async()=>{
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+          const toolbar=document.querySelector('.x-copy-toolbar'),copy=toolbar.querySelector('.x-copy-copy-selected');
+          if(!document.querySelector('.x-copy-tile-box')) {
+            [...document.getElementById('tiles').children].forEach((a,i)=>{if(i!==1)a.click()});
+          }
+          copy.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+          const menu=document.querySelector('.x-copy-profile-menu');
+          const m=menu.getBoundingClientRect(),t=toolbar.getBoundingClientRect();
+          const valid=m.left>=0 && m.right<=document.documentElement.clientWidth && m.top>=0 &&
+            m.bottom<=t.top-6 && Math.abs(m.left+m.right-t.left-t.right)<1.1 &&
+            menu.scrollWidth<=menu.clientWidth && menu.querySelectorAll('button').length===6;
+          document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+          return valid;
+        })()`);
+        if(!check)issues.push({width,height,menu:'position or overflow'});
+      }
+      await cdp('Emulation.setPageScaleFactor',{pageScaleFactor:3});
+      const zoom=await evaluate(`(async()=>{
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+        const toolbar=document.querySelector('.x-copy-toolbar');
+        const t=toolbar.getBoundingClientRect(),v=window.visualViewport;
+        return Math.abs((t.left+t.right-v.width)/2-v.offsetLeft)<.55 && t.bottom<=v.offsetTop+v.height &&
+          toolbar.scrollWidth<=toolbar.clientWidth;
+      })()`);
+      if(!zoom)issues.push({zoom:'toolbar outside visual viewport'});
+      if(issues.length)throw Error('Toolbar layout: '+JSON.stringify(issues));
+      console.log('Toolbar, toggle, long labels, toast and menu verified at six widths');
     }
   }
   await cdp('Browser.close');

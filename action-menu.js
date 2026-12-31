@@ -265,27 +265,31 @@
       }
     }
 
-    const rect = anchor.getBoundingClientRect();
+    const toolbar = kind === 'profile' && anchor.closest('.x-copy-toolbar');
+    const rect = (toolbar || anchor).getBoundingClientRect();
     const bg = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
     if (bg && (bg.length === 3 || Number(bg[3]))) {
       menu.dataset.theme = (+bg[0] * 3 + +bg[1] * 6 + +bg[2]) < 1300 ? 'dark' : 'light';
     }
     document.body.append(menu);
     const gap = 8;
-    const width = document.documentElement.clientWidth || innerWidth;
-    const height = document.documentElement.clientHeight || innerHeight;
+    const visual = window.visualViewport;
+    const width = visual?.width || document.documentElement.clientWidth || innerWidth;
+    const height = visual?.height || document.documentElement.clientHeight || innerHeight;
+    const x0 = visual?.offsetLeft || 0, y0 = visual?.offsetTop || 0;
     menu.style.maxWidth = width - 2 * gap + 'px';
-    const above = rect.top, below = height - rect.bottom;
+    const above = rect.top - y0, below = y0 + height - rect.bottom;
     const left = rect.left - gap - menu.offsetWidth, right = rect.right + gap;
-    const side = menu.offsetHeight + 2 * gap > Math.max(above, below) &&
-      (left >= gap || right + menu.offsetWidth + gap <= width);
+    const side = !toolbar && menu.offsetHeight + 2 * gap > Math.max(above, below) &&
+      (left >= x0 + gap || right + menu.offsetWidth + gap <= x0 + width);
     const up = below < menu.offsetHeight + 2 * gap && above > below;
     menu.style.maxHeight = Math.max(0, (side ? height : Math.max(above, below)) - 2 * gap) + 'px';
-    const x = side ? (left >= gap ? left : right) : rect.right - menu.offsetWidth;
+    const x = toolbar ? (rect.left + rect.right - menu.offsetWidth) / 2 :
+      side ? (left >= x0 + gap ? left : right) : rect.right - menu.offsetWidth;
     const y = side ? (rect.top + rect.bottom - menu.offsetHeight) / 2 :
       (up ? rect.top - gap - menu.offsetHeight : rect.bottom + gap);
-    menu.style.left = Math.max(gap, Math.min(x, width - menu.offsetWidth - gap)) + 'px';
-    menu.style.top = Math.max(gap, Math.min(y, height - menu.offsetHeight - gap)) + 'px';
+    menu.style.left = Math.max(x0 + gap, Math.min(x, x0 + width - menu.offsetWidth - gap)) + 'px';
+    menu.style.top = Math.max(y0 + gap, Math.min(y, y0 + height - menu.offsetHeight - gap)) + 'px';
     anchor.setAttribute('aria-expanded', 'true');
     dismiss = close;
     const outside = event => { if (!menu.contains(event.target)) close(); };
@@ -293,6 +297,7 @@
     document.addEventListener('focusin', outside, { signal });
     document.addEventListener('scroll', outside, { capture: true, signal });
     for (const name of ['resize', 'blur', 'pagehide']) window.addEventListener(name, () => close(), { signal });
+    for (const name of ['resize', 'scroll']) visual?.addEventListener(name, () => close(), { signal });
     document.addEventListener('keydown', event => {
       const enabled = items.filter(input => !input.disabled);
       const index = enabled.indexOf(document.activeElement);
